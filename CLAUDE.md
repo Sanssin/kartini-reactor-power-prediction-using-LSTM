@@ -1,0 +1,290 @@
+# CLAUDE.md — Panduan AI Agent untuk Project LSTM Reaktor Kartini
+
+> File ini adalah instruksi untuk Claude Code (AI agent) agar memahami konteks,
+> konvensi, dan aturan pengembangan project ini secara konsisten.
+
+---
+
+## 🎯 Konteks Project
+
+**Nama Project:** Pengembangan Model Prediksi Dinamika Daya Reaktor Menggunakan
+Algoritma Long Short-Term Memory (LSTM) Berdasarkan Data Historis Operasi
+
+**Institusi:** Politeknik Teknologi Nuklir Indonesia (PTNI)
+
+**Domain:** Machine Learning untuk sistem fisika reaktor nuklir — khususnya
+Reaktor Kartini (reaktor riset Triga Mark II, Yogyakarta, Indonesia).
+
+**Tujuan utama:** Membangun model LSTM yang mampu memprediksi nilai daya reaktor
+(dalam satuan kW atau MW) berdasarkan data historis operasi reaktor. Model ini
+digunakan untuk analisis tren dan early warning terhadap anomali operasi.
+
+---
+
+## 🗂️ Struktur Project
+
+```
+reaktor-kartini-lstm/
+├── data/
+│   ├── raw/            # Data historis mentah — JANGAN dimodifikasi
+│   ├── processed/      # Hasil preprocessing (cleaned, normalized)
+│   └── splits/         # Array numpy hasil split train/val/test
+├── notebooks/          # Jupyter Notebook untuk eksplorasi & eksperimen
+├── src/
+│   ├── preprocessing.py
+│   ├── model.py
+│   ├── train.py
+│   ├── evaluate.py
+│   └── predict.py
+├── models/             # File model tersimpan (.h5 / SavedModel)
+├── results/            # Plot, metrik evaluasi, laporan output
+├── requirements.txt
+├── CLAUDE.md           # ← kamu sedang baca ini
+├── AGENTS.md
+└── README.md
+```
+
+### Aturan Penting Struktur
+
+- **`data/raw/`** bersifat **read-only**. Jangan pernah mengubah file di sini.
+  Semua transformasi harus menghasilkan file baru di `data/processed/`.
+- **`notebooks/`** hanya untuk eksplorasi. Kode final dipindahkan ke `src/`.
+- **`models/`** menyimpan checkpoint dan model final dengan versioning eksplisit
+  (misal: `lstm_v1_epoch50.h5`).
+- **`results/`** menyimpan semua artefak output: plot, JSON metrik, laporan.
+
+---
+
+## 🛠️ Tech Stack
+
+| Komponen         | Library / Tool              | Versi Minimum |
+|------------------|-----------------------------|---------------|
+| Bahasa           | Python                      | 3.9+          |
+| Deep Learning    | TensorFlow / Keras          | 2.12+         |
+| Preprocessing    | scikit-learn, pandas, numpy | latest stable |
+| Visualisasi      | matplotlib, seaborn         | latest stable |
+| Notebook         | JupyterLab                  | latest stable |
+| Versioning       | Git + GitHub                | —             |
+
+**Catatan:** Gunakan TensorFlow/Keras sebagai framework utama, **bukan PyTorch**.
+scikit-learn hanya digunakan untuk preprocessing (MinMaxScaler, train_test_split)
+dan evaluasi metrik tambahan.
+
+---
+
+## 📐 Konvensi Kode
+
+### Umum
+
+- Gunakan **Python 3.9+** dengan type hints di semua fungsi di `src/`.
+- Ikuti **PEP 8** untuk gaya penulisan kode.
+- Semua fungsi di `src/` **wajib memiliki docstring** (Google style).
+- Hindari hardcoded value — gunakan konstanta di bagian atas file atau file
+  `config.py` jika diperlukan.
+
+### Penamaan
+
+```python
+# Variabel & fungsi → snake_case
+sequence_length = 60
+def build_lstm_model(input_shape, units):
+
+# Konstanta → UPPER_SNAKE_CASE
+RANDOM_SEED = 42
+SEQUENCE_LENGTH = 60
+TEST_SIZE = 0.2
+
+# Kelas → PascalCase
+class ReactorDataLoader:
+```
+
+### Reproducibility
+
+Selalu set random seed di awal setiap script training:
+
+```python
+import random
+import numpy as np
+import tensorflow as tf
+
+SEED = 42
+random.seed(SEED)
+np.random.seed(SEED)
+tf.random.set_seed(SEED)
+```
+
+---
+
+## 🔄 Alur Kerja (Pipeline)
+
+```
+data/raw/  →  preprocessing.py  →  data/splits/
+                                         ↓
+                                     model.py  (definisi arsitektur)
+                                         ↓
+                                     train.py  (training loop)
+                                         ↓
+                                    models/*.h5
+                                         ↓
+                                    evaluate.py → results/
+                                         ↓
+                                    predict.py  (inferensi)
+```
+
+---
+
+## 📋 Deskripsi Tiap File di `src/`
+
+### `preprocessing.py`
+
+Tanggung jawab:
+- Load data dari `data/raw/`
+- Cleaning: handle missing values, outlier detection
+- Normalisasi fitur menggunakan `MinMaxScaler`
+- Membuat sliding window sequences `(X, y)` untuk input LSTM
+- Split data: train / validation / test
+- Simpan hasil ke `data/splits/` dan `data/processed/`
+
+Fungsi utama yang harus ada:
+```python
+def load_raw_data(filepath: str) -> pd.DataFrame
+def clean_data(df: pd.DataFrame) -> pd.DataFrame
+def normalize_data(df: pd.DataFrame) -> tuple[np.ndarray, MinMaxScaler]
+def create_sequences(data: np.ndarray, seq_len: int) -> tuple[np.ndarray, np.ndarray]
+def split_and_save(X, y, output_dir: str) -> None
+```
+
+### `model.py`
+
+Tanggung jawab:
+- Definisi arsitektur model LSTM menggunakan Keras
+- Fungsi builder yang menerima hyperparameter sebagai argumen
+
+Fungsi utama:
+```python
+def build_lstm_model(
+    input_shape: tuple,
+    lstm_units: list[int],
+    dropout_rate: float,
+    learning_rate: float
+) -> tf.keras.Model
+```
+
+Contoh arsitektur dasar:
+```python
+model = Sequential([
+    LSTM(units=64, return_sequences=True, input_shape=input_shape),
+    Dropout(0.2),
+    LSTM(units=32, return_sequences=False),
+    Dropout(0.2),
+    Dense(1)  # prediksi satu nilai daya
+])
+```
+
+### `train.py`
+
+Tanggung jawab:
+- Load data dari `data/splits/`
+- Inisialisasi model dari `model.py`
+- Training dengan callbacks: `EarlyStopping`, `ModelCheckpoint`, `ReduceLROnPlateau`
+- Simpan model final dan history ke `models/` dan `results/`
+
+### `evaluate.py`
+
+Tanggung jawab:
+- Load model dari `models/`
+- Kalkulasi metrik: **RMSE, MAE, MAPE, R²**
+- Inverse transform prediksi ke satuan asli (kW)
+- Generate dan simpan plot perbandingan prediksi vs aktual
+
+### `predict.py`
+
+Tanggung jawab:
+- Load model terlatih
+- Menerima input sequence baru
+- Mengembalikan prediksi dalam satuan asli
+
+---
+
+## ⚛️ Konteks Domain Reaktor Kartini
+
+Informasi ini penting agar AI agent tidak menghasilkan kode yang tidak relevan
+secara fisika:
+
+- **Jenis reaktor:** TRIGA Mark II (Training, Research, Isotope production, GA)
+- **Daya nominal:** 100 kW (thermal)
+- **Variabel target prediksi:** Daya reaktor (kW)
+- **Kemungkinan fitur input (tergantung data historis yang tersedia):**
+  - Posisi batang kendali (control rod position)
+  - Fluks neutron (neutron flux)
+  - Temperatur air pendingin (coolant temperature)
+  - Temperatur bahan bakar (fuel temperature)
+  - Waktu operasi (timestamp / elapsed time)
+- **Rentang nilai daya:** 0 kW (shutdown) hingga ~100 kW (daya penuh)
+- **Anomali yang perlu diwaspadai:** lonjakan daya mendadak (power spike),
+  fluktuasi yang tidak wajar, tren penurunan/kenaikan tidak normal
+
+> ⚠️ **Penting:** Semua nilai prediksi harus masuk akal secara fisika.
+> Jika model memprediksi nilai negatif atau di atas batas nominal, itu
+> adalah indikasi masalah pada preprocessing atau arsitektur model.
+
+---
+
+## ✅ Perintah yang Sering Digunakan
+
+```bash
+# Install dependensi
+pip install -r requirements.txt
+
+# Jalankan preprocessing
+python src/preprocessing.py
+
+# Training model
+python src/train.py
+
+# Evaluasi model
+python src/evaluate.py
+
+# Prediksi
+python src/predict.py --model models/lstm_v1.h5 --input data/splits/X_test.npy
+
+# Jalankan Jupyter
+jupyter lab notebooks/
+```
+
+---
+
+## 🚫 Larangan untuk AI Agent
+
+1. **Jangan modifikasi** file apapun di `data/raw/`
+2. **Jangan gunakan** PyTorch — project ini menggunakan TensorFlow/Keras
+3. **Jangan hardcode** path absolut — selalu gunakan path relatif dari root project
+4. **Jangan hapus** file model di `models/` tanpa konfirmasi eksplisit
+5. **Jangan asumsikan** nama kolom dataset — selalu cek `data/raw/` terlebih dahulu
+6. **Jangan skip** inverse transform saat menampilkan hasil prediksi
+7. **Jangan tambah** library baru ke `requirements.txt` tanpa memberitahu developer
+
+---
+
+## 💬 Cara Berinteraksi yang Efektif
+
+Ketika meminta bantuan ke Claude Code, gunakan pola ini:
+
+```
+# Baik ✅
+"Tambahkan fungsi create_sequences() di src/preprocessing.py 
+ dengan parameter seq_len=60, sesuai konvensi yang ada di CLAUDE.md"
+
+# Kurang jelas ❌
+"Buat preprocessing"
+```
+
+Untuk debugging, selalu sertakan:
+- File mana yang bermasalah
+- Error message lengkap
+- Contoh data input (jika relevan)
+
+---
+
+*Dokumen ini diperbarui seiring perkembangan project.*
+*Terakhir diperbarui: awal pengembangan*
