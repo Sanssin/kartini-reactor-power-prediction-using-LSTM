@@ -1,7 +1,9 @@
 """
 Modul: preprocessing.py
 Deskripsi: Preprocessing data historis operasi Reaktor Kartini untuk input model LSTM.
-           Mencakup loading, cleaning, normalisasi, pembuatan sequences, dan split data.
+           Mencakup loading, cleaning, differencing, normalisasi, pembuatan sequences,
+           dan split data. Seluruh operasi dilakukan per sesi operasi karena data
+           tidak kontinu (reaktor riset, bukan reaktor daya).
 Author: Ihsan
 Project: Reaktor Kartini LSTM Power Prediction
 """
@@ -9,23 +11,42 @@ Project: Reaktor Kartini LSTM Power Prediction
 import logging
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MinMaxScaler
 
 # ---------------------------------------------------------------------------
 # Konfigurasi
 # ---------------------------------------------------------------------------
 
-RAW_DIR       = Path("data/raw")
 PROCESSED_DIR = Path("data/processed")
 SPLITS_DIR    = Path("data/splits")
 
-SEQUENCE_LENGTH = 60    # jumlah timestep per input sequence
-TEST_SIZE       = 0.2   # proporsi data test
-VAL_SIZE        = 0.1   # proporsi data validasi (dari total)
-RANDOM_SEED     = 42
+# Kolom fitur dan target (hasil merge script)
+FEATURE_COLS = [
+    "safety_rod_pct",
+    "compensation_rod_pct",
+    "regulator_rod_pct",
+]
+TARGET_COL  = "power_np1000_kw"
+SESSION_COL = "session_id"
+TIME_COL    = "timestamp"
+
+# Batas fisika Reaktor Kartini (TRIGA Mark II)
+# PHYSICAL_MAX_KW  = kapasitas desain reaktor, bukan batas operasional
+# OPERATIONAL_MAX  = batas operasi administratif saat ini (lisensi BRIN)
+# Nilai > OPERATIONAL_MAX tapi <= PHYSICAL_MAX_KW adalah VALID, bukan error sensor
+PHYSICAL_MIN_KW = 0      # daya tidak mungkin negatif
+PHYSICAL_MAX_KW = 250    # kapasitas desain TRIGA Mark II Kartini
+OPERATIONAL_MAX = 100    # batas operasi administratif saat ini
+
+# Hyperparameter preprocessing
+SEQUENCE_LENGTH     = 60    # jumlah timestep per input sequence (tuning diperlukan)
+MIN_SESSION_ROWS    = 100   # sesi dengan baris < ini dibuang (terlalu pendek untuk windowing)
+TEST_SIZE           = 0.2   # proporsi sesi untuk test
+VAL_SIZE            = 0.1   # proporsi sesi untuk validasi
+RANDOM_SEED         = 42
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -35,39 +56,76 @@ logger = logging.getLogger(__name__)
 # 1. Load Data
 # ---------------------------------------------------------------------------
 
-def load_raw_data(filepath: str | Path) -> pd.DataFrame:
-    """Memuat data historis mentah dari file CSV ke DataFrame.
+def load_merged_data(filepath: str | Path) -> pd.DataFrame:
+    """Memuat data gabungan hasil merge script dari file CSV.
+
+    File yang dimuat adalah merged_kartini.csv — hasil penggabungan 370 file
+    sesi operasi harian. Setiap sesi diidentifikasi oleh kolom session_id.
+    Data sudah dalam format bersih dengan nama kolom standar.
 
     Args:
-        filepath: Path ke file data mentah (CSV).
+        filepath: Path ke file merged_kartini.csv (default: data/processed/).
 
     Returns:
-        DataFrame berisi data historis operasi reaktor.
+        DataFrame berisi data gabungan seluruh sesi operasi, diurutkan
+        berdasarkan session_id dan timestamp.
 
     Raises:
         FileNotFoundError: Jika file tidak ditemukan di path yang diberikan.
-        ValueError: Jika file kosong atau format tidak dikenali.
+        ValueError: Jika kolom wajib (session_id, timestamp, fitur, target)
+                    tidak ditemukan di file.
     """
-    # TODO: Implementasikan setelah format data dari dosen diketahui.
-    # Pertimbangkan:
-    #   - Separator CSV (koma atau titik koma)
-    #   - Encoding file (UTF-8, latin-1, dll)
-    #   - Kolom timestamp dan formatnya (strptime pattern)
-    #   - Apakah perlu skip baris header tambahan
-    raise NotImplementedError
+    filepath = Path(filepath)
+
+    if not filepath.exists():
+        raise FileNotFoundError(f"File tidak ditemukan: {filepath}")
+
+    required_cols = [SESSION_COL, TIME_COL, *FEATURE_COLS, TARGET_COL]
+    df = pd.read_csv(filepath, parse_dates=[TIME_COL])
+
+    missing_cols = [col for col in required_cols if col not in df.columns]
+    if missing_cols:
+        raise ValueError(f"Kolom wajib tidak ditemukan: {missing_cols}")
+
+    df = df.sort_values([SESSION_COL, TIME_COL]).reset_index(drop=True)
+
+    if df[TIME_COL].isna().any():
+        bad_rows = int(df[TIME_COL].isna().sum())
+        logger.warning("Ditemukan %s baris dengan timestamp tidak valid; dibuang.", bad_rows)
+        df = df.dropna(subset=[TIME_COL]).reset_index(drop=True)
+
+    logger.info("Data dimuat: %s baris, %s sesi unik.", len(df), df[SESSION_COL].nunique())
+    return df
 
 
 def inspect_data(df: pd.DataFrame) -> None:
     """Mencetak ringkasan statistik dan info struktur DataFrame.
 
-    Berguna untuk eksplorasi awal setelah data dimuat.
-
     Args:
-        df: DataFrame yang akan diinspeksi.
+        df: DataFrame hasil load_merged_data().
     """
-    # TODO: Tampilkan shape, dtypes, describe(), missing values, dan
-    #       nilai min/max untuk kolom daya sebagai sanity check fisika.
-    raise NotImplementedError
+    logger.info("Shape data: %s", df.shape)
+    logger.info("Jumlah sesi unik: %s", df[SESSION_COL].nunique())
+    logger.info("Rentang waktu: %s → %s", df[TIME_COL].min(), df[TIME_COL].max())
+
+    missing_values = df.isna().sum()
+    if missing_values.any():
+        logger.info("Missing values per kolom:\n%s", missing_values[missing_values > 0].to_string())
+    else:
+        logger.info("Tidak ada missing values.")
+
+    logger.info("Dtypes:\n%s", df.dtypes.to_string())
+    logger.info("Statistik deskriptif:\n%s", df[FEATURE_COLS + [TARGET_COL]].describe().to_string())
+
+    below_min = int((df[TARGET_COL] < PHYSICAL_MIN_KW).sum())
+    above_physical_max = int((df[TARGET_COL] > PHYSICAL_MAX_KW).sum())
+    above_operational_max = int(
+        ((df[TARGET_COL] > OPERATIONAL_MAX) & (df[TARGET_COL] <= PHYSICAL_MAX_KW)).sum()
+    )
+
+    logger.info("Sanity check daya < 0 kW: %s baris", below_min)
+    logger.info("Sanity check daya > 250 kW: %s baris", above_physical_max)
+    logger.info("Daya valid di atas 100 kW sampai 250 kW: %s baris", above_operational_max)
 
 
 # ---------------------------------------------------------------------------
@@ -75,62 +133,190 @@ def inspect_data(df: pd.DataFrame) -> None:
 # ---------------------------------------------------------------------------
 
 def clean_data(df: pd.DataFrame) -> pd.DataFrame:
-    """Membersihkan data mentah: menangani missing values dan outlier.
+    """Membersihkan data: menangani missing values, outlier sensor, dan sesi pendek.
+
+    Catatan penting terkait batas fisika:
+    - Daya < PHYSICAL_MIN_KW (0 kW) atau > PHYSICAL_MAX_KW (250 kW) → error sensor → buang
+    - Daya > OPERATIONAL_MAX (100 kW) tapi <= PHYSICAL_MAX_KW → VALID, pertahankan
+    - Daya = 0 kW → fase shutdown/startup yang normal → pertahankan,
+      ditangani saat pembuatan sequences
+    - Batang kendali < 0% atau > 100% → error sensor → buang
 
     Args:
-        df: DataFrame mentah hasil load_raw_data().
+        df: DataFrame hasil load_merged_data().
 
     Returns:
-        DataFrame yang sudah bersih, siap untuk normalisasi.
+        DataFrame bersih, siap untuk differencing dan normalisasi.
 
     Raises:
-        ValueError: Jika kolom target (daya) tidak ditemukan di DataFrame.
+        ValueError: Jika kolom TARGET_COL tidak ditemukan di DataFrame.
     """
-    # TODO: Implementasikan langkah-langkah berikut:
-    #   1. Pastikan kolom target daya ada
-    #   2. Handle missing values (drop, forward-fill, atau interpolasi)
-    #   3. Deteksi dan tangani outlier (nilai daya < 0 atau > 100 kW)
-    #   4. Parse kolom timestamp menjadi datetime index
-    #   5. Sort berdasarkan waktu (ascending)
-    #   6. Log jumlah baris yang dihapus
-    raise NotImplementedError
+    if TARGET_COL not in df.columns:
+        raise ValueError(f"Kolom target tidak ditemukan: {TARGET_COL}")
+
+    required_cols = [SESSION_COL, TIME_COL, *FEATURE_COLS, TARGET_COL]
+    missing_cols = [col for col in required_cols if col not in df.columns]
+    if missing_cols:
+        raise ValueError(f"Kolom wajib tidak ditemukan: {missing_cols}")
+
+    df = df.sort_values([SESSION_COL, TIME_COL]).copy()
+
+    rows_before = len(df)
+    sessions_before = df[SESSION_COL].nunique()
+
+    df[FEATURE_COLS + [TARGET_COL]] = (
+        df.groupby(SESSION_COL, group_keys=False)[FEATURE_COLS + [TARGET_COL]].ffill()
+    )
+    df = df.dropna(subset=FEATURE_COLS + [TARGET_COL])
+
+    rows_after_ffill = len(df)
+    logger.info("Baris setelah ffill/drop NaN: %s (dibuang %s)", rows_after_ffill, rows_before - rows_after_ffill)
+
+    target_mask = (df[TARGET_COL] < PHYSICAL_MIN_KW) | (df[TARGET_COL] > PHYSICAL_MAX_KW)
+    feature_mask = pd.Series(False, index=df.index)
+    for col in FEATURE_COLS:
+        feature_mask = feature_mask | (df[col] < 0) | (df[col] > 100)
+
+    invalid_rows = target_mask | feature_mask
+    invalid_count = int(invalid_rows.sum())
+    if invalid_count > 0:
+        logger.info("Baris error sensor dibuang: %s", invalid_count)
+        df = df.loc[~invalid_rows].copy()
+
+    session_sizes = df.groupby(SESSION_COL).size()
+    short_sessions = session_sizes[session_sizes < MIN_SESSION_ROWS]
+    if not short_sessions.empty:
+        logger.info(
+            "Sesi terlalu pendek dibuang (%s sesi): %s",
+            len(short_sessions),
+            ", ".join(f"{session_id}({count})" for session_id, count in short_sessions.items()),
+        )
+        df = df[df[SESSION_COL].isin(session_sizes[session_sizes >= MIN_SESSION_ROWS].index)].copy()
+
+    df = df.reset_index(drop=True)
+
+    logger.info(
+        "Cleaning selesai: %s → %s baris, %s → %s sesi.",
+        rows_before,
+        len(df),
+        sessions_before,
+        df[SESSION_COL].nunique(),
+    )
+    return df
 
 
 # ---------------------------------------------------------------------------
-# 3. Normalisasi
+# 3. Differencing Per Sesi
 # ---------------------------------------------------------------------------
 
-def normalize_data(
-    data: np.ndarray,
-    scaler: MinMaxScaler | None = None
-) -> tuple[np.ndarray, MinMaxScaler]:
-    """Menormalisasi data ke rentang [0, 1] menggunakan MinMaxScaler.
+def apply_differencing(df: pd.DataFrame) -> pd.DataFrame:
+    """Menerapkan first-order differencing pada target variable per sesi.
 
-    Jika scaler belum ada (training), fit sekaligus transform.
-    Jika scaler sudah ada (inference), hanya transform.
+    Differencing diperlukan karena data power reaktor bersifat non-stasioner
+    (dikonfirmasi oleh uji ADF dan pola slow decay di ACF). Operasi dilakukan
+    PER SESI untuk menghindari artefak dari gap antar sesi yang tidak kontinu.
+
+    Hasilnya adalah kolom baru 'power_diff' yang merepresentasikan perubahan
+    daya (Δdaya) antar timestep, bukan nilai daya absolut.
 
     Args:
-        data: Array 1D atau 2D berisi nilai yang akan dinormalisasi.
-        scaler: Objek MinMaxScaler yang sudah di-fit. None jika training.
+        df: DataFrame hasil clean_data().
+
+    Returns:
+        DataFrame dengan kolom tambahan 'power_diff'. Baris pertama setiap
+        sesi (yang menghasilkan NaN dari diff) akan di-drop.
+
+    Notes:
+        - Prediksi model adalah Δdaya, bukan daya absolut
+        - Rekonstruksi nilai asli dilakukan di tahap inverse_transform:
+          daya[t] = daya[t-1] + Δdaya_prediksi[t]
+        - Verifikasi stasionaritas setelah differencing dianjurkan via ADF
+    """
+    df = df.sort_values([SESSION_COL, TIME_COL]).copy()
+    df["power_diff"] = df.groupby(SESSION_COL)[TARGET_COL].diff()
+
+    rows_before = len(df)
+    df = df.dropna(subset=["power_diff"]).reset_index(drop=True)
+    rows_dropped = rows_before - len(df)
+
+    logger.info("Differencing selesai: %s baris dibuang (baris pertama tiap sesi).", rows_dropped)
+    return df
+
+
+def inverse_differencing(
+    last_known_value: float,
+    diff_predictions: np.ndarray
+) -> np.ndarray:
+    """Merekonstruksi nilai daya absolut dari hasil prediksi differenced.
+
+    Karena model memprediksi Δdaya (perubahan), fungsi ini mengembalikan
+    prediksi ke skala daya absolut (kW) menggunakan cumulative sum.
+
+    Args:
+        last_known_value: Nilai daya aktual terakhir yang diketahui sebelum
+                          sequence prediksi dimulai (dalam kW, skala asli).
+        diff_predictions: Array prediksi Δdaya dari model LSTM,
+                          shape (n_steps,).
+
+    Returns:
+        Array nilai daya absolut hasil rekonstruksi, shape (n_steps,).
+
+    Example:
+        last_known = 50.0  # kW
+        preds_diff = [2.0, -1.0, 0.5]
+        hasil      = [52.0, 51.0, 51.5]  # kW
+    """
+    diff_predictions = np.asarray(diff_predictions, dtype=float)
+    return last_known_value + np.cumsum(diff_predictions)
+
+
+# ---------------------------------------------------------------------------
+# 4. Normalisasi Per Sesi
+# ---------------------------------------------------------------------------
+
+def normalize_session(
+    data: np.ndarray,
+    scaler: MinMaxScaler | None = None,
+) -> tuple[np.ndarray, MinMaxScaler]:
+    """Menormalisasi data satu sesi ke rentang [0, 1] menggunakan MinMaxScaler.
+
+    Normalisasi dilakukan per sesi untuk menangani perbedaan skala antar sesi.
+    Saat training: fit scaler pada data sesi tersebut lalu transform.
+    Saat inference: hanya transform menggunakan scaler yang sudah di-fit.
+
+    Args:
+        data: Array 2D shape (n_timesteps, n_features) untuk satu sesi.
+              Kolom urutan: FEATURE_COLS + ['power_diff'] atau TARGET_COL.
+        scaler: MinMaxScaler yang sudah di-fit. None jika training (fit baru).
 
     Returns:
         Tuple (data_normalized, scaler) di mana scaler sudah di-fit.
     """
-    # TODO: Implementasikan fit_transform (jika scaler None)
-    #       atau transform saja (jika scaler sudah ada).
-    #       Pastikan reshape data ke (-1, 1) sebelum scaling.
-    raise NotImplementedError
+    data = np.asarray(data, dtype=float)
+
+    if data.ndim != 2:
+        raise ValueError("data harus berupa array 2D dengan shape (n_timesteps, n_features)")
+
+    if scaler is None:
+        scaler = MinMaxScaler()
+        data_normalized = scaler.fit_transform(data)
+    else:
+        data_normalized = scaler.transform(data)
+
+    return data_normalized, scaler
 
 
 def save_scaler(scaler: MinMaxScaler, filepath: str | Path) -> None:
-    """Menyimpan objek scaler ke file agar bisa dipakai ulang saat inferensi.
+    """Menyimpan objek scaler ke file untuk dipakai ulang saat inferensi.
 
     Args:
         scaler: Objek MinMaxScaler yang sudah di-fit pada data training.
         filepath: Path tujuan penyimpanan (disarankan: data/processed/scaler.pkl).
     """
-    # TODO: Simpan menggunakan joblib.dump()
-    raise NotImplementedError
+    filepath = Path(filepath)
+    filepath.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(scaler, filepath)
+    logger.info("Scaler tersimpan: %s", filepath)
 
 
 def load_scaler(filepath: str | Path) -> MinMaxScaler:
@@ -142,88 +328,182 @@ def load_scaler(filepath: str | Path) -> MinMaxScaler:
     Returns:
         Objek MinMaxScaler yang sudah di-fit.
     """
-    # TODO: Load menggunakan joblib.load()
-    raise NotImplementedError
+    filepath = Path(filepath)
+    if not filepath.exists():
+        raise FileNotFoundError(f"Scaler tidak ditemukan: {filepath}")
+    return joblib.load(filepath)
 
 
 # ---------------------------------------------------------------------------
-# 4. Pembuatan Sequences (Sliding Window)
+# 5. Pembuatan Sequences Per Sesi (Sliding Window)
 # ---------------------------------------------------------------------------
 
-def create_sequences(
+def create_sequences_for_session(
     data: np.ndarray,
-    seq_len: int = SEQUENCE_LENGTH
+    seq_len: int = SEQUENCE_LENGTH,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Membuat pasangan (X, y) dari data time series menggunakan sliding window.
+    """Membuat pasangan (X, y) dari data satu sesi menggunakan sliding window.
 
-    Setiap X[i] adalah window seq_len timestep, dan y[i] adalah nilai
-    satu timestep berikutnya (target prediksi daya).
+    Setiap X[i] adalah window seq_len timestep semua fitur (batang kendali +
+    power_diff), dan y[i] adalah nilai power_diff satu timestep berikutnya.
 
-    Contoh (seq_len=3):
+    PENTING: Fungsi ini hanya dipanggil untuk SATU SESI sekaligus.
+    Jangan memanggil fungsi ini pada data gabungan lintas sesi, karena akan
+    membuat window yang melintasi batas sesi (data tidak kontinu).
+
+    Contoh (seq_len=3, 1 fitur):
         data = [1, 2, 3, 4, 5]
-        X = [[1,2,3], [2,3,4]]
-        y = [4, 5]
+        X = [[1,2,3], [2,3,4]]   shape: (2, 3, 1)
+        y = [4, 5]               shape: (2,)
 
     Args:
-        data: Array 1D hasil normalisasi dengan panjang >= seq_len + 1.
+        data: Array 2D shape (n_timesteps, n_features) untuk SATU sesi.
+              Kolom terakhir diasumsikan sebagai target (power_diff).
         seq_len: Jumlah timestep per input sequence.
 
     Returns:
         Tuple (X, y):
-            X shape: (n_samples, seq_len, 1)
+            X shape: (n_samples, seq_len, n_features)
             y shape: (n_samples,)
+        Mengembalikan (None, None) jika sesi terlalu pendek.
 
     Raises:
-        ValueError: Jika panjang data kurang dari seq_len + 1.
+        ValueError: Jika seq_len >= panjang data sesi.
     """
-    # TODO: Implementasikan sliding window loop.
-    #       Reshape X ke (n_samples, seq_len, 1) untuk input LSTM.
-    raise NotImplementedError
+    n_timesteps = len(data)
+    if n_timesteps <= seq_len:
+        logger.warning(
+            "Sesi terlalu pendek: %s baris <= seq_len %s, dilewati.",
+            n_timesteps,
+            seq_len,
+        )
+        n_features = data.shape[1] if data.ndim == 2 else 0
+        empty_X = np.empty((0, seq_len, n_features), dtype=float)
+        empty_y = np.empty((0,), dtype=float)
+        return empty_X, empty_y
+
+    X, y = [], []
+    for index in range(n_timesteps - seq_len):
+        X.append(data[index : index + seq_len, :])
+        y.append(data[index + seq_len, -1])
+
+    return np.asarray(X), np.asarray(y)
+
+
+def create_all_sequences(
+    df: pd.DataFrame,
+    seq_len: int = SEQUENCE_LENGTH,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Membuat sequences dari seluruh sesi operasi secara terpisah lalu digabungkan.
+
+    Setiap sesi diproses secara independen dengan create_sequences_for_session()
+    untuk mencegah window melintasi batas antar sesi yang tidak kontinu.
+
+    Args:
+        df: DataFrame hasil apply_differencing(), berisi kolom power_diff
+            dan FEATURE_COLS, sudah ternormalisasi.
+        seq_len: Jumlah timestep per sequence.
+
+    Returns:
+        Tuple (X_all, y_all) gabungan dari seluruh sesi:
+            X_all shape: (total_samples, seq_len, n_features)
+            y_all shape: (total_samples,)
+    """
+    all_X: list[np.ndarray] = []
+    all_y: list[np.ndarray] = []
+    input_cols = FEATURE_COLS + ["power_diff"]
+
+    for session_id, group in df.groupby(SESSION_COL):
+        session_data = group[input_cols].to_numpy(dtype=float)
+        session_data, _ = normalize_session(session_data)
+        X_session, y_session = create_sequences_for_session(session_data, seq_len)
+        if len(X_session) == 0 or len(y_session) == 0:
+            logger.info("Sesi %s dilewati karena tidak cukup panjang.", session_id)
+            continue
+        all_X.append(X_session)
+        all_y.append(y_session)
+
+    if not all_X:
+        raise ValueError("Tidak ada sequence yang berhasil dibuat dari data yang tersedia.")
+
+    X_all = np.concatenate(all_X, axis=0)
+    y_all = np.concatenate(all_y, axis=0)
+
+    logger.info("Total sequence dibuat: X=%s, y=%s", X_all.shape, y_all.shape)
+    return X_all, y_all
 
 
 # ---------------------------------------------------------------------------
-# 5. Split Data
+# 6. Split Data
 # ---------------------------------------------------------------------------
 
 def split_data(
     X: np.ndarray,
     y: np.ndarray,
     test_size: float = TEST_SIZE,
-    val_size: float = VAL_SIZE,
-    random_state: int = RANDOM_SEED
+    val_size: float  = VAL_SIZE,
 ) -> dict[str, np.ndarray]:
-    """Membagi data menjadi set training, validasi, dan test.
+    """Membagi data menjadi set training, validasi, dan test secara berurutan.
 
-    Split dilakukan secara berurutan (tanpa shuffle) untuk menjaga
-    urutan temporal data time series.
+    Split dilakukan TANPA SHUFFLE untuk menjaga urutan temporal. Data awal
+    menjadi training, tengah validasi, dan akhir test — mencerminkan skenario
+    prediksi nyata (model dilatih pada data lama, diuji pada data baru).
 
     Args:
-        X: Array input sequences dengan shape (n_samples, seq_len, 1).
-        y: Array target dengan shape (n_samples,).
+        X: Array input sequences, shape (n_samples, seq_len, n_features).
+        y: Array target, shape (n_samples,).
         test_size: Proporsi data test dari total (default 0.2 = 20%).
         val_size: Proporsi data validasi dari total (default 0.1 = 10%).
-        random_state: Seed untuk reproducibility.
 
     Returns:
         Dict dengan keys: 'X_train', 'X_val', 'X_test', 'y_train', 'y_val', 'y_test'.
     """
-    # TODO: Gunakan split berurutan (bukan random shuffle) karena data time series.
-    #       Hitung indeks cut-off untuk train/val/test.
-    #       Log jumlah sampel di setiap split.
-    raise NotImplementedError
+    n_samples = len(X)
+    if n_samples == 0:
+        raise ValueError("X kosong, tidak bisa melakukan split.")
+
+    n_test = int(n_samples * test_size)
+    n_val = int(n_samples * val_size)
+    n_train = n_samples - n_val - n_test
+
+    if n_train <= 0:
+        raise ValueError("Jumlah sampel terlalu kecil untuk membentuk train/val/test split.")
+
+    X_train, y_train = X[:n_train], y[:n_train]
+    X_val, y_val = X[n_train : n_train + n_val], y[n_train : n_train + n_val]
+    X_test, y_test = X[n_train + n_val :], y[n_train + n_val :]
+
+    logger.info(
+        "Split data: train=%s, val=%s, test=%s (total=%s)",
+        len(X_train),
+        len(X_val),
+        len(X_test),
+        n_samples,
+    )
+
+    return {
+        "X_train": X_train,
+        "X_val": X_val,
+        "X_test": X_test,
+        "y_train": y_train,
+        "y_val": y_val,
+        "y_test": y_test,
+    }
 
 
 def save_splits(splits: dict[str, np.ndarray], output_dir: str | Path) -> None:
-    """Menyimpan semua array hasil split ke direktori output sebagai file .npy.
+    """Menyimpan semua array hasil split ke direktori sebagai file .npy.
 
     Args:
-        splits: Dict hasil split_data() berisi X_train, X_val, X_test, dll.
+        splits: Dict hasil split_data().
         output_dir: Direktori tujuan (default: data/splits/).
     """
-    # TODO: Buat direktori jika belum ada.
-    #       Simpan setiap array dengan np.save().
-    #       Log path file yang disimpan.
-    raise NotImplementedError
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+
+    for name, array in splits.items():
+        np.save(output_path / f"{name}.npy", array)
+        logger.info("Tersimpan: %s.npy shape=%s", name, array.shape)
 
 
 def load_splits(input_dir: str | Path) -> dict[str, np.ndarray]:
@@ -235,25 +515,41 @@ def load_splits(input_dir: str | Path) -> dict[str, np.ndarray]:
     Returns:
         Dict dengan keys: 'X_train', 'X_val', 'X_test', 'y_train', 'y_val', 'y_test'.
     """
-    # TODO: Load semua file .npy dari direktori menggunakan np.load().
-    raise NotImplementedError
+    input_path = Path(input_dir)
+    keys = ["X_train", "X_val", "X_test", "y_train", "y_val", "y_test"]
+    return {key: np.load(input_path / f"{key}.npy") for key in keys}
 
 
 # ---------------------------------------------------------------------------
-# Main — jalankan full pipeline preprocessing
+# Main — full pipeline preprocessing
 # ---------------------------------------------------------------------------
 
-def run_preprocessing_pipeline(raw_filepath: str | Path) -> None:
-    """Menjalankan seluruh pipeline preprocessing dari raw data hingga splits tersimpan.
+def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
+    """Menjalankan seluruh pipeline preprocessing dari merged data hingga splits tersimpan.
+
+    Urutan pipeline:
+        load → inspect → clean → differencing → create_sequences → split → save
 
     Args:
-        raw_filepath: Path ke file data mentah di data/raw/.
+        merged_filepath: Path ke merged_kartini.csv di data/processed/.
+
+    Notes:
+        Normalisasi dilakukan per sesi di dalam create_all_sequences(),
+        bukan sebagai langkah pipeline tersendiri, karena setiap sesi
+        memiliki scaler-nya sendiri.
     """
-    # TODO: Panggil semua fungsi di atas secara berurutan:
-    #       load → inspect → clean → normalize → create_sequences → split → save
-    raise NotImplementedError
+    logger.info("=== Memulai Pipeline Preprocessing ===")
+
+    df = load_merged_data(merged_filepath)
+    inspect_data(df)
+    df = clean_data(df)
+    df = apply_differencing(df)
+    X, y = create_all_sequences(df, seq_len=SEQUENCE_LENGTH)
+    splits = split_data(X, y)
+    save_splits(splits, SPLITS_DIR)
+
+    logger.info("=== Pipeline Selesai ===")
 
 
 if __name__ == "__main__":
-    # TODO: Ganti dengan nama file data aktual setelah tersedia
-    run_preprocessing_pipeline(RAW_DIR / "data_operasi.csv")
+    run_preprocessing_pipeline(PROCESSED_DIR / "merged_kartini.csv")
