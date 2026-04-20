@@ -1,4 +1,5 @@
 import glob
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -11,14 +12,16 @@ def find_project_root() -> Path:
     for current_path in [script_path.parent, *script_path.parents]:
         if (current_path / "data").exists() and (current_path / "README.md").exists():
             return current_path
-
     return script_path.parent.parent
 
 
-PROJECT_ROOT = find_project_root()
-
-DATA_DIR = PROJECT_ROOT / "data" / "raw" / "data_operasi_reaktor_kartini" / "csv"
-OUTPUT_FILE = PROJECT_ROOT / "data" / "processed" / "merged_kartini.csv"
+IS_COLAB = "COLAB_GPU" in os.environ
+BASE_DIR = Path("/content/drive/MyDrive/lstm") if IS_COLAB else find_project_root()
+DATA_DIR = BASE_DIR / "data"
+RAW_CSV_DIR = DATA_DIR / "raw" / "data_operasi_reaktor_kartini" / "csv"
+MODEL_DIR = BASE_DIR / "models"
+RESULT_DIR = BASE_DIR / "results"
+OUTPUT_FILE = DATA_DIR / "processed" / "merged_kartini.csv"
 
 COL_NAMES = [
     "timestamp",
@@ -57,64 +60,58 @@ FEATURE_COLS = [
 ]
 TARGET_COL = "power_np1000_kw"
 
-all_files = sorted(glob.glob(str(DATA_DIR / "*.csv")))
-print(f"Project root: {PROJECT_ROOT}")
-print(f"Mencari dataset di: {DATA_DIR}")
+OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+MODEL_DIR.mkdir(parents=True, exist_ok=True)
+RESULT_DIR.mkdir(parents=True, exist_ok=True)
+
+all_files = sorted(glob.glob(str(RAW_CSV_DIR / "*.csv")))
+print(f"IS_COLAB: {IS_COLAB}")
+print(f"Base dir: {BASE_DIR}")
+print(f"Mencari dataset di: {RAW_CSV_DIR}")
 print(f"Ditemukan {len(all_files)} file")
 
 if not all_files:
     raise FileNotFoundError(
-        f"Tidak ada file CSV di {DATA_DIR}. Pastikan dataset sudah ada di folder itu."
+        f"Tidak ada file CSV di {RAW_CSV_DIR}. Pastikan dataset sudah ada di folder itu."
     )
 
 dfs = []
-for i, f in enumerate(all_files):
+for i, file_path in enumerate(all_files):
     df = pd.read_csv(
-        f,
+        file_path,
         header=0,
         names=COL_NAMES,
         skiprows=1,
         encoding="latin-1",
     )
 
-    # Parse timestamp
     df["timestamp"] = pd.to_datetime(
         df["timestamp"],
         dayfirst=True,
         format="%d/%m/%Y %H:%M:%S.%f",
-        errors="coerce",   # baris rusak → NaT, tidak crash
+        errors="coerce",
     )
-
-    # Tandai session_id berdasarkan nama file (tanggal operasi)
-    df["session_id"] = Path(f).stem  # nama file tanpa ekstensi
-
-    # Urutkan dalam sesi (antisipasi jika ada baris tidak urut)
+    df["session_id"] = Path(file_path).stem
     df = df.sort_values("timestamp").reset_index(drop=True)
-
     dfs.append(df)
 
     if (i + 1) % 50 == 0:
-        print(f"  {i+1}/{len(all_files)} file diproses...")
+        print(f"  {i + 1}/{len(all_files)} file diproses...")
 
-# Gabungkan semua sesi
 merged = pd.concat(dfs, ignore_index=True)
-
-# Kolom final: hanya yang dibutuhkan + metadata sesi
 final_cols = ["session_id", "timestamp"] + FEATURE_COLS + [TARGET_COL]
 merged_final = merged[final_cols].copy()
 
-# Buang baris yang timestampnya gagal di-parse
 n_bad = merged_final["timestamp"].isna().sum()
 if n_bad > 0:
     print(f"\nPeringatan: {n_bad} baris dibuang karena timestamp tidak valid")
     merged_final = merged_final.dropna(subset=["timestamp"])
 
-# Laporan
-print(f"\n{'='*50}")
+print(f"\n{'=' * 50}")
 print(f"Total baris       : {len(merged_final):,}")
 print(f"Total sesi        : {merged_final['session_id'].nunique()}")
 print(f"Rentang waktu     : {merged_final['timestamp'].min()}")
-print(f"                  → {merged_final['timestamp'].max()}")
+print(f"                  -> {merged_final['timestamp'].max()}")
 print(f"\nStatistik {TARGET_COL}:")
 print(merged_final[TARGET_COL].describe().round(3))
 print(f"\nCek nilai di luar range fisika (>100 atau <0):")

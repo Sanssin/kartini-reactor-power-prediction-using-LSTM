@@ -28,7 +28,7 @@ reaktor-kartini-lstm/
 │   ├── train.py
 │   ├── evaluate.py
 │   └── predict.py
-├── models/           # Model tersimpan (.h5)
+├── models/           # Model tersimpan (.keras)
 ├── results/          # Plot dan metrik evaluasi
 ├── CLAUDE.md         # Instruksi untuk Claude Code
 ├── AGENTS.md         # Instruksi umum AI agent
@@ -40,6 +40,20 @@ reaktor-kartini-lstm/
 ```bash
 pip install -r requirements.txt
 ```
+
+## Menjalankan di Google Colab (GPU T4)
+
+- Runtime Colab dideteksi otomatis dengan `COLAB_GPU` (`os.environ`).
+- Base data Colab: `/content/drive/MyDrive/lstm/`
+- Mount point Drive: `/content/drive`
+- Model terbaik disimpan dalam format `.keras`.
+
+Setup cell notebook akan:
+1. Mount Google Drive
+2. Clone/pull repo `https://github.com/Sanssin/kartini-reactor-power-prediction-using-LSTM.git`
+3. Install dependency dari `requirements.txt`
+4. Menambahkan `src/` ke `sys.path`
+5. Membuat direktori data/model/results jika belum ada
 
 ## Penggunaan
 

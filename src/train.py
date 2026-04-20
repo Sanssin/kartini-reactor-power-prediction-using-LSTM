@@ -17,6 +17,18 @@ import tensorflow as tf
 
 from model import build_lstm_model_with_batchnorm, count_parameters, save_model_summary
 from preprocessing import load_splits
+from runtime_env import (
+    BASE_DIR,
+    DATA_DIR,
+    IS_COLAB,
+    MODEL_DIR,
+    RESULT_DIR,
+    SPLITS_DIR,
+    enable_gpu_memory_growth,
+    enable_mixed_precision,
+    ensure_directories,
+    verify_setup,
+)
 
 # ---------------------------------------------------------------------------
 # Reproducibility — WAJIB ada di awal script training
@@ -31,11 +43,10 @@ tf.random.set_seed(SEED)
 # Konfigurasi
 # ---------------------------------------------------------------------------
 
-SPLITS_DIR  = Path("data/splits")
-MODELS_DIR  = Path("models")
-RESULTS_DIR = Path("results")
+MODELS_DIR  = MODEL_DIR
+RESULTS_DIR = RESULT_DIR
 
-EPOCHS          = 5
+EPOCHS          = 10
 BATCH_SIZE      = 32
 PATIENCE        = 10    # untuk EarlyStopping
 
@@ -56,7 +67,7 @@ def get_callbacks(model_checkpoint_path: str | Path) -> list[tf.keras.callbacks.
     - ReduceLROnPlateau: menurunkan learning rate jika val_loss stagnan.
 
     Args:
-        model_checkpoint_path: Path tujuan penyimpanan model terbaik (.h5).
+        model_checkpoint_path: Path tujuan penyimpanan model terbaik (.keras).
 
     Returns:
         List objek callback Keras siap pakai.
@@ -96,7 +107,7 @@ def train_model(
     y_val: np.ndarray,
     epochs: int = EPOCHS,
     batch_size: int = BATCH_SIZE,
-    model_name: str = "lstm_v1",
+    model_name: str = "neutron",
 ) -> tf.keras.callbacks.History:
     """Menjalankan proses training model LSTM.
 
@@ -114,7 +125,7 @@ def train_model(
         Objek History berisi riwayat loss dan metrik selama training.
     """
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    checkpoint_path = MODELS_DIR / f"{model_name}_best.h5"
+    checkpoint_path = MODELS_DIR / f"{model_name}_best.keras"
     callbacks = get_callbacks(checkpoint_path)
 
     history = model.fit(
@@ -198,13 +209,17 @@ def plot_training_history(
 # Main — jalankan full training pipeline
 # ---------------------------------------------------------------------------
 
-def run_training_pipeline(model_name: str = "lstm_v1") -> None:
+def run_training_pipeline(model_name: str = "neutron") -> None:
     """Menjalankan seluruh pipeline training dari load data hingga simpan hasil.
 
     Args:
         model_name: Nama versi model, digunakan untuk penamaan file output.
     """
     logger.info("=== Memulai pipeline training: %s ===", model_name)
+    ensure_directories()
+    enable_gpu_memory_growth()
+    enable_mixed_precision()
+    verify_setup()
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
     splits = load_splits(SPLITS_DIR)
@@ -239,9 +254,9 @@ def run_training_pipeline(model_name: str = "lstm_v1") -> None:
     plot_training_history(history, plot_path)
     save_model_summary(model, summary_path)
 
-    logger.info("Model terbaik tersedia di: %s", MODELS_DIR / f"{model_name}_best.h5")
+    logger.info("Model terbaik tersedia di: %s", MODELS_DIR / f"{model_name}_best.keras")
     logger.info("=== Pipeline training selesai ===")
 
 
 if __name__ == "__main__":
-    run_training_pipeline(model_name="lstm_v1")
+    run_training_pipeline(model_name="neutron")

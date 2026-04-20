@@ -14,11 +14,21 @@ import tensorflow as tf
 from sklearn.preprocessing import MinMaxScaler
 
 from preprocessing import load_scaler
+from runtime_env import (
+    BASE_DIR,
+    DATA_DIR,
+    IS_COLAB,
+    MODEL_DIR,
+    PROCESSED_DIR,
+    RESULT_DIR,
+    enable_gpu_memory_growth,
+    ensure_directories,
+    verify_setup,
+)
 
 logger = logging.getLogger(__name__)
 
-MODELS_DIR    = Path("models")
-PROCESSED_DIR = Path("data/processed")
+MODELS_DIR    = MODEL_DIR
 SEQUENCE_LENGTH = 60
 PHYSICAL_MIN_KW = 0.0
 PHYSICAL_GUARD_MAX_KW = 120.0
@@ -32,7 +42,7 @@ def load_model(model_path: str | Path) -> tf.keras.Model:
     """Memuat model LSTM terlatih dari file.
 
     Args:
-        model_path: Path ke file model .h5 atau direktori SavedModel.
+        model_path: Path ke file model .keras atau direktori SavedModel.
 
     Returns:
         Model Keras yang siap digunakan untuk inferensi.
@@ -74,7 +84,7 @@ def apply_power_guard(power_kw: float) -> float:
         power_kw: Nilai daya prediksi dalam kW (skala absolut).
 
     Returns:
-        Nilai daya yang sudah dibatasi ke rentang [0, 120] kW.
+        Nilai daya yang sudah dibatasi ke rentang [0, 100] kW.
     """
     clipped_value = float(np.clip(power_kw, PHYSICAL_MIN_KW, PHYSICAL_GUARD_MAX_KW))
     if clipped_value != power_kw:
@@ -159,7 +169,7 @@ def predict_next_power(
         scaler: Objek MinMaxScaler untuk inverse transform hasil prediksi.
         last_known_power_kw: Daya absolut terakhir yang diketahui (kW).
             Jika diberikan, output akan direkonstruksi menjadi daya absolut
-            dan diterapkan guard fisika 0..120 kW.
+            dan diterapkan guard fisika 0..100 kW.
 
     Returns:
         Nilai prediksi dalam satuan kW:
@@ -197,7 +207,7 @@ def predict_multi_step(
         n_steps: Jumlah timestep ke depan yang ingin diprediksi.
         feature_scaler: Scaler fitur non-target (wajib jika multivariate).
         initial_last_power_kw: Daya absolut terakhir sebelum prediksi dimulai.
-            Jika diberikan, output akan berupa daya absolut dengan guard 0..120 kW.
+            Jika diberikan, output akan berupa daya absolut dengan guard 0..100 kW.
 
     Returns:
         Array prediksi (kW) sepanjang n_steps.
@@ -255,8 +265,11 @@ if __name__ == "__main__":
     #   - Path model aktual
     #   - Data sequence input aktual (60 nilai daya historis terakhir dalam kW)
 
+    ensure_directories()
+    enable_gpu_memory_growth()
+    verify_setup()
     logger.info("Memuat model dan scaler...")
-    # model = load_model(MODELS_DIR / "lstm_v1_best.h5")
+    # model = load_model(MODELS_DIR / "neutron_best.keras")
     # target_scaler, feature_scaler = load_inference_scalers()
 
     # Contoh: prediksi 1 step ke depan

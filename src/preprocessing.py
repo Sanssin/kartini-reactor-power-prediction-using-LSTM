@@ -16,12 +16,22 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import MinMaxScaler
 
+from runtime_env import (
+    BASE_DIR,
+    DATA_DIR,
+    IS_COLAB,
+    MODEL_DIR,
+    PROCESSED_DIR,
+    RESULT_DIR,
+    SPLITS_DIR,
+    ensure_directories,
+    verify_setup,
+)
+
 # ---------------------------------------------------------------------------
 # Konfigurasi
 # ---------------------------------------------------------------------------
 
-PROCESSED_DIR = Path("data/processed")
-SPLITS_DIR    = Path("data/splits")
 SCALER_PATH = PROCESSED_DIR / "scaler.pkl"
 FEATURE_SCALER_PATH = PROCESSED_DIR / "feature_scaler.pkl"
 
@@ -638,6 +648,7 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
         secara konsisten.
     """
     logger.info("=== Memulai Pipeline Preprocessing ===")
+    ensure_directories()
 
     df = load_merged_data(merged_filepath)
     inspect_data(df)
@@ -655,4 +666,5 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
 
 
 if __name__ == "__main__":
+    verify_setup()
     run_preprocessing_pipeline(PROCESSED_DIR / "merged_kartini.csv")

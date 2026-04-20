@@ -12,6 +12,17 @@ from pathlib import Path
 
 import tensorflow as tf
 
+from runtime_env import (
+    BASE_DIR,
+    DATA_DIR,
+    IS_COLAB,
+    MODEL_DIR,
+    RESULT_DIR,
+    enable_gpu_memory_growth,
+    ensure_directories,
+    verify_setup,
+)
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -198,6 +209,10 @@ def count_parameters(model: tf.keras.Model) -> dict[str, int]:
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    ensure_directories()
+    enable_gpu_memory_growth()
+    verify_setup()
+
     # TODO: Sesuaikan input_shape setelah sequence_length dan jumlah fitur
     #       dari data aktual diketahui.
     SEQUENCE_LENGTH = 60

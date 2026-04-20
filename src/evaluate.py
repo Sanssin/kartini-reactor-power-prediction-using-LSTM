@@ -17,13 +17,23 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.preprocessing import MinMaxScaler
 
 from preprocessing import load_scaler, load_splits
+from runtime_env import (
+    BASE_DIR,
+    DATA_DIR,
+    IS_COLAB,
+    MODEL_DIR,
+    PROCESSED_DIR,
+    RESULT_DIR,
+    SPLITS_DIR,
+    enable_gpu_memory_growth,
+    ensure_directories,
+    verify_setup,
+)
 
 logger = logging.getLogger(__name__)
 
-RESULTS_DIR = Path("results")
-MODELS_DIR  = Path("models")
-SPLITS_DIR  = Path("data/splits")
-PROCESSED_DIR = Path("data/processed")
+RESULTS_DIR = RESULT_DIR
+MODELS_DIR  = MODEL_DIR
 
 
 # ---------------------------------------------------------------------------
@@ -229,11 +239,11 @@ def plot_residuals(
 # Main — jalankan full evaluasi pipeline
 # ---------------------------------------------------------------------------
 
-def run_evaluation_pipeline(model_path: str | Path, model_name: str = "lstm_v1") -> None:
+def run_evaluation_pipeline(model_path: str | Path, model_name: str = "neutron") -> None:
     """Menjalankan seluruh pipeline evaluasi: prediksi → metrik → visualisasi.
 
     Args:
-        model_path: Path ke file model .h5 yang akan dievaluasi.
+        model_path: Path ke file model .keras yang akan dievaluasi.
         model_name: Nama versi model, digunakan untuk penamaan file output.
     """
     model_file = Path(model_path)
@@ -241,6 +251,9 @@ def run_evaluation_pipeline(model_path: str | Path, model_name: str = "lstm_v1")
         raise FileNotFoundError(f"Model tidak ditemukan: {model_file}")
 
     logger.info("=== Memulai evaluasi model: %s ===", model_name)
+    ensure_directories()
+    enable_gpu_memory_growth()
+    verify_setup()
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
     model = tf.keras.models.load_model(model_file)
@@ -262,6 +275,6 @@ def run_evaluation_pipeline(model_path: str | Path, model_name: str = "lstm_v1")
 
 if __name__ == "__main__":
     run_evaluation_pipeline(
-        model_path=MODELS_DIR / "lstm_v1_best.h5",
-        model_name="lstm_v1"
+        model_path=MODELS_DIR / "neutron_best.keras",
+        model_name="neutron"
     )
