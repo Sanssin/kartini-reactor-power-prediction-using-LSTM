@@ -10,16 +10,20 @@ import json
 import logging
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import tensorflow as tf
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.preprocessing import MinMaxScaler
+
+from preprocessing import load_scaler, load_splits
 
 logger = logging.getLogger(__name__)
 
 RESULTS_DIR = Path("results")
 MODELS_DIR  = Path("models")
 SPLITS_DIR  = Path("data/splits")
+PROCESSED_DIR = Path("data/processed")
 
 
 # ---------------------------------------------------------------------------
@@ -42,13 +46,26 @@ def compute_metrics(
         Dict berisi nilai RMSE, MAE, MAPE, dan R².
         Contoh: {'rmse': 1.23, 'mae': 0.98, 'mape': 2.34, 'r2': 0.97}
     """
-    # TODO: Hitung keempat metrik:
-    #   - rmse  = sqrt(mean_squared_error(y_true, y_pred))
-    #   - mae   = mean_absolute_error(y_true, y_pred)
-    #   - mape  = mean(|y_true - y_pred| / y_true) * 100  (waspadai y_true = 0)
-    #   - r2    = r2_score(y_true, y_pred)
-    # Log setiap nilai metrik. Kembalikan sebagai dict.
-    raise NotImplementedError
+    y_true = np.asarray(y_true, dtype=float).reshape(-1)
+    y_pred = np.asarray(y_pred, dtype=float).reshape(-1)
+    if y_true.shape != y_pred.shape:
+        raise ValueError("y_true dan y_pred harus memiliki shape yang sama.")
+
+    rmse = float(np.sqrt(mean_squared_error(y_true, y_pred)))
+    mae = float(mean_absolute_error(y_true, y_pred))
+    denominator = np.where(np.abs(y_true) < 1e-8, np.nan, np.abs(y_true))
+    mape = float(np.nanmean(np.abs((y_true - y_pred) / denominator)) * 100)
+    r2 = float(r2_score(y_true, y_pred))
+
+    metrics = {"rmse": rmse, "mae": mae, "mape": mape, "r2": r2}
+    logger.info(
+        "Metrik evaluasi | RMSE: %.6f | MAE: %.6f | MAPE: %.6f%% | R2: %.6f",
+        rmse,
+        mae,
+        mape,
+        r2,
+    )
+    return metrics
 
 
 def save_metrics(metrics: dict[str, float], output_path: str | Path) -> None:
@@ -58,8 +75,11 @@ def save_metrics(metrics: dict[str, float], output_path: str | Path) -> None:
         metrics: Dict hasil compute_metrics().
         output_path: Path file JSON tujuan (misal: results/metrics.json).
     """
-    # TODO: Buat direktori jika belum ada. Simpan dengan json.dump(indent=4).
-    raise NotImplementedError
+    output_file = Path(output_path)
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    with output_file.open("w", encoding="utf-8") as file:
+        json.dump(metrics, file, indent=4)
+    logger.info("Metrik tersimpan: %s", output_file)
 
 
 # ---------------------------------------------------------------------------
@@ -83,10 +103,9 @@ def predict_on_test(
             y_pred_kw: Prediksi dalam satuan kW (setelah inverse transform).
             y_pred_normalized: Prediksi dalam skala [0, 1].
     """
-    # TODO: Panggil model.predict(X_test).
-    #       Inverse transform hasilnya: scaler.inverse_transform(y_pred.reshape(-1,1))
-    #       Kembalikan keduanya (kW dan normalized) untuk fleksibilitas analisis.
-    raise NotImplementedError
+    y_pred_normalized = model.predict(X_test, verbose=0).reshape(-1)
+    y_pred_kw = scaler.inverse_transform(y_pred_normalized.reshape(-1, 1)).reshape(-1)
+    return y_pred_kw, y_pred_normalized
 
 
 # ---------------------------------------------------------------------------
@@ -107,13 +126,32 @@ def plot_predictions(
         output_path: Path file gambar tujuan (misal: results/plot_prediksi.png).
         title: Judul plot.
     """
-    # TODO: Buat line plot dengan dua garis: aktual (biru) dan prediksi (merah oranye).
-    #       Tambahkan:
-    #         - Label sumbu x: "Timestep" dan sumbu y: "Daya (kW)"
-    #         - Legend, grid, dan title
-    #         - Anotasi nilai RMSE dan MAE di sudut plot (opsional tapi bagus untuk skripsi)
-    #       Simpan dengan dpi=150 untuk resolusi layak laporan.
-    raise NotImplementedError
+    output_file = Path(output_path)
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+
+    rmse = float(np.sqrt(mean_squared_error(y_true_kw, y_pred_kw)))
+    mae = float(mean_absolute_error(y_true_kw, y_pred_kw))
+
+    plt.figure(figsize=(12, 5))
+    plt.plot(y_true_kw, label="Aktual", color="royalblue", linewidth=1.2)
+    plt.plot(y_pred_kw, label="Prediksi", color="orangered", linewidth=1.2, alpha=0.9)
+    plt.title(title)
+    plt.xlabel("Timestep")
+    plt.ylabel("Daya (kW)")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.text(
+        0.01,
+        0.95,
+        f"RMSE: {rmse:.3f} | MAE: {mae:.3f}",
+        transform=plt.gca().transAxes,
+        verticalalignment="top",
+        bbox={"facecolor": "white", "alpha": 0.8, "edgecolor": "gray"},
+    )
+    plt.tight_layout()
+    plt.savefig(output_file, dpi=150)
+    plt.close()
+    logger.info("Plot prediksi tersimpan: %s", output_file)
 
 
 def plot_scatter(
@@ -130,10 +168,24 @@ def plot_scatter(
         y_pred_kw: Array nilai prediksi dalam kW.
         output_path: Path file gambar tujuan (misal: results/plot_scatter.png).
     """
-    # TODO: Buat scatter plot y_true vs y_pred.
-    #       Tambahkan garis diagonal ideal (y=x) sebagai referensi.
-    #       Tampilkan nilai R² di judul atau anotasi.
-    raise NotImplementedError
+    output_file = Path(output_path)
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+
+    r2 = float(r2_score(y_true_kw, y_pred_kw))
+    min_val = float(min(np.min(y_true_kw), np.min(y_pred_kw)))
+    max_val = float(max(np.max(y_true_kw), np.max(y_pred_kw)))
+
+    plt.figure(figsize=(6, 6))
+    plt.scatter(y_true_kw, y_pred_kw, s=8, alpha=0.35, color="teal")
+    plt.plot([min_val, max_val], [min_val, max_val], linestyle="--", color="black", linewidth=1.2)
+    plt.xlabel("Aktual (kW)")
+    plt.ylabel("Prediksi (kW)")
+    plt.title(f"Scatter Aktual vs Prediksi (R²={r2:.4f})")
+    plt.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(output_file, dpi=150)
+    plt.close()
+    logger.info("Plot scatter tersimpan: %s", output_file)
 
 
 def plot_residuals(
@@ -151,10 +203,26 @@ def plot_residuals(
         y_pred_kw: Array nilai prediksi dalam kW.
         output_path: Path file gambar tujuan (misal: results/plot_residual.png).
     """
-    # TODO: Hitung residual = y_true - y_pred.
-    #       Plot sebagai line chart dengan garis horizontal di y=0.
-    #       Warnai area positif dan negatif berbeda untuk keterbacaan.
-    raise NotImplementedError
+    output_file = Path(output_path)
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+
+    residuals = y_true_kw - y_pred_kw
+    timesteps = np.arange(len(residuals))
+
+    plt.figure(figsize=(12, 5))
+    plt.plot(timesteps, residuals, color="purple", linewidth=1.0, label="Residual (aktual - prediksi)")
+    plt.axhline(0.0, color="black", linestyle="--", linewidth=1.0)
+    plt.fill_between(timesteps, residuals, 0.0, where=residuals >= 0, color="green", alpha=0.2)
+    plt.fill_between(timesteps, residuals, 0.0, where=residuals < 0, color="red", alpha=0.2)
+    plt.xlabel("Timestep")
+    plt.ylabel("Residual (kW)")
+    plt.title("Residual Sepanjang Waktu")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(output_file, dpi=150)
+    plt.close()
+    logger.info("Plot residual tersimpan: %s", output_file)
 
 
 # ---------------------------------------------------------------------------
@@ -168,16 +236,28 @@ def run_evaluation_pipeline(model_path: str | Path, model_name: str = "lstm_v1")
         model_path: Path ke file model .h5 yang akan dievaluasi.
         model_name: Nama versi model, digunakan untuk penamaan file output.
     """
-    # TODO: Implementasikan langkah-langkah berikut:
-    #   1. Load model dari model_path
-    #   2. Load X_test dan y_test dari SPLITS_DIR
-    #   3. Load scaler dari data/processed/scaler.pkl
-    #   4. Panggil predict_on_test() → dapatkan y_pred_kw
-    #   5. Inverse transform y_test → y_true_kw
-    #   6. Panggil compute_metrics() dan save_metrics()
-    #   7. Buat ketiga plot dan simpan ke RESULTS_DIR
-    #   8. Log ringkasan hasil evaluasi
-    raise NotImplementedError
+    model_file = Path(model_path)
+    if not model_file.exists():
+        raise FileNotFoundError(f"Model tidak ditemukan: {model_file}")
+
+    logger.info("=== Memulai evaluasi model: %s ===", model_name)
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    model = tf.keras.models.load_model(model_file)
+    splits = load_splits(SPLITS_DIR)
+    X_test = splits["X_test"]
+    y_test = splits["y_test"]
+    scaler = load_scaler(PROCESSED_DIR / "scaler.pkl")
+
+    y_pred_kw, _ = predict_on_test(model=model, X_test=X_test, scaler=scaler)
+    y_true_kw = scaler.inverse_transform(y_test.reshape(-1, 1)).reshape(-1)
+
+    metrics = compute_metrics(y_true=y_true_kw, y_pred=y_pred_kw)
+    save_metrics(metrics, RESULTS_DIR / f"{model_name}_metrics.json")
+    plot_predictions(y_true_kw, y_pred_kw, RESULTS_DIR / f"{model_name}_pred_vs_actual.png")
+    plot_scatter(y_true_kw, y_pred_kw, RESULTS_DIR / f"{model_name}_scatter.png")
+    plot_residuals(y_true_kw, y_pred_kw, RESULTS_DIR / f"{model_name}_residuals.png")
+    logger.info("=== Evaluasi selesai: %s ===", model_name)
 
 
 if __name__ == "__main__":

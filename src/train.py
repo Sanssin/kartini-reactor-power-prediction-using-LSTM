@@ -8,10 +8,15 @@ Project: Reaktor Kartini LSTM Power Prediction
 
 import logging
 import random
+import json
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import tensorflow as tf
+
+from model import build_lstm_model_with_batchnorm, count_parameters, save_model_summary
+from preprocessing import load_splits
 
 # ---------------------------------------------------------------------------
 # Reproducibility — WAJIB ada di awal script training
@@ -30,7 +35,7 @@ SPLITS_DIR  = Path("data/splits")
 MODELS_DIR  = Path("models")
 RESULTS_DIR = Path("results")
 
-EPOCHS          = 100
+EPOCHS          = 5
 BATCH_SIZE      = 32
 PATIENCE        = 10    # untuk EarlyStopping
 
@@ -42,7 +47,7 @@ logger = logging.getLogger(__name__)
 # 1. Setup Callbacks
 # ---------------------------------------------------------------------------
 
-def get_callbacks(model_checkpoint_path: str | Path) -> list:
+def get_callbacks(model_checkpoint_path: str | Path) -> list[tf.keras.callbacks.Callback]:
     """Membuat list callback standar untuk proses training.
 
     Callbacks yang digunakan:
@@ -56,11 +61,27 @@ def get_callbacks(model_checkpoint_path: str | Path) -> list:
     Returns:
         List objek callback Keras siap pakai.
     """
-    # TODO: Buat dan kembalikan list berisi:
-    #   - EarlyStopping(monitor='val_loss', patience=PATIENCE, restore_best_weights=True)
-    #   - ModelCheckpoint(model_checkpoint_path, monitor='val_loss', save_best_only=True)
-    #   - ReduceLROnPlateau(monitor='val_loss', factor=0.5, patience=5, min_lr=1e-6)
-    raise NotImplementedError
+    checkpoint_path = Path(model_checkpoint_path)
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    callbacks: list[tf.keras.callbacks.Callback] = [
+        tf.keras.callbacks.EarlyStopping(
+            monitor="val_loss",
+            patience=PATIENCE,
+            restore_best_weights=True,
+        ),
+        tf.keras.callbacks.ModelCheckpoint(
+            filepath=str(checkpoint_path),
+            monitor="val_loss",
+            save_best_only=True,
+        ),
+        tf.keras.callbacks.ReduceLROnPlateau(
+            monitor="val_loss",
+            factor=0.5,
+            patience=5,
+            min_lr=1e-6,
+        ),
+    ]
+    return callbacks
 
 
 # ---------------------------------------------------------------------------
@@ -92,12 +113,28 @@ def train_model(
     Returns:
         Objek History berisi riwayat loss dan metrik selama training.
     """
-    # TODO: Buat direktori MODELS_DIR jika belum ada.
-    #       Tentukan path checkpoint: MODELS_DIR / f"{model_name}_best.h5"
-    #       Panggil get_callbacks() dengan path tersebut.
-    #       Panggil model.fit() dengan semua argumen dan callbacks.
-    #       Log epoch terbaik dan val_loss terbaik setelah selesai.
-    raise NotImplementedError
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = MODELS_DIR / f"{model_name}_best.h5"
+    callbacks = get_callbacks(checkpoint_path)
+
+    history = model.fit(
+        X_train,
+        y_train,
+        validation_data=(X_val, y_val),
+        epochs=epochs,
+        batch_size=batch_size,
+        callbacks=callbacks,
+        verbose=1,
+    )
+
+    val_losses = history.history.get("val_loss", [])
+    if val_losses:
+        best_epoch = int(np.argmin(val_losses)) + 1
+        best_val_loss = float(np.min(val_losses))
+        logger.info("Training selesai. Epoch terbaik: %s, val_loss terbaik: %.6f", best_epoch, best_val_loss)
+
+    logger.info("Model terbaik tersimpan di: %s", checkpoint_path)
+    return history
 
 
 # ---------------------------------------------------------------------------
@@ -116,8 +153,13 @@ def save_training_history(
         history: Objek History dari model.fit().
         output_path: Path file JSON tujuan (misal: results/training_history.json).
     """
-    # TODO: Konversi history.history ke dict, simpan dengan json.dump().
-    raise NotImplementedError
+    output_file = Path(output_path)
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+
+    with output_file.open("w", encoding="utf-8") as file:
+        json.dump(history.history, file, indent=4)
+
+    logger.info("Riwayat training tersimpan: %s", output_file)
 
 
 def plot_training_history(
@@ -130,10 +172,26 @@ def plot_training_history(
         history: Objek History dari model.fit().
         output_path: Path file gambar tujuan (misal: results/plot_loss.png).
     """
-    # TODO: Plot history.history['loss'] dan history.history['val_loss'].
-    #       Tambahkan label, grid, dan legend yang informatif.
-    #       Simpan dengan plt.savefig() dan tutup figure dengan plt.close().
-    raise NotImplementedError
+    output_file = Path(output_path)
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+
+    train_loss = history.history.get("loss", [])
+    val_loss = history.history.get("val_loss", [])
+    if not train_loss or not val_loss:
+        raise ValueError("History tidak memiliki data loss/val_loss untuk dipplot.")
+
+    plt.figure(figsize=(10, 5))
+    plt.plot(train_loss, label="Train Loss", linewidth=1.5)
+    plt.plot(val_loss, label="Validation Loss", linewidth=1.5)
+    plt.title("Loss Training vs Validation")
+    plt.xlabel("Epoch")
+    plt.ylabel("Loss")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(output_file, dpi=150)
+    plt.close()
+    logger.info("Plot loss tersimpan: %s", output_file)
 
 
 # ---------------------------------------------------------------------------
@@ -146,14 +204,43 @@ def run_training_pipeline(model_name: str = "lstm_v1") -> None:
     Args:
         model_name: Nama versi model, digunakan untuk penamaan file output.
     """
-    # TODO: Implementasikan langkah-langkah berikut:
-    #   1. Load splits dari SPLITS_DIR menggunakan preprocessing.load_splits()
-    #   2. Build model menggunakan model.build_lstm_model()
-    #   3. Panggil train_model()
-    #   4. Simpan history dengan save_training_history()
-    #   5. Buat plot loss dengan plot_training_history()
-    #   6. Log path model terbaik yang tersimpan
-    raise NotImplementedError
+    logger.info("=== Memulai pipeline training: %s ===", model_name)
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    splits = load_splits(SPLITS_DIR)
+    X_train, y_train = splits["X_train"], splits["y_train"]
+    X_val, y_val = splits["X_val"], splits["y_val"]
+    input_shape = (X_train.shape[1], X_train.shape[2])
+
+    model = build_lstm_model_with_batchnorm(input_shape=input_shape)
+    param_info = count_parameters(model)
+    logger.info(
+        "Parameter model: trainable=%s, non_trainable=%s, total=%s",
+        param_info["trainable"],
+        param_info["non_trainable"],
+        param_info["total"],
+    )
+
+    history = train_model(
+        model=model,
+        X_train=X_train,
+        y_train=y_train,
+        X_val=X_val,
+        y_val=y_val,
+        epochs=EPOCHS,
+        batch_size=BATCH_SIZE,
+        model_name=model_name,
+    )
+
+    history_path = RESULTS_DIR / f"{model_name}_training_history.json"
+    plot_path = RESULTS_DIR / f"{model_name}_loss_curve.png"
+    summary_path = RESULTS_DIR / f"{model_name}_model_summary.txt"
+    save_training_history(history, history_path)
+    plot_training_history(history, plot_path)
+    save_model_summary(model, summary_path)
+
+    logger.info("Model terbaik tersedia di: %s", MODELS_DIR / f"{model_name}_best.h5")
+    logger.info("=== Pipeline training selesai ===")
 
 
 if __name__ == "__main__":

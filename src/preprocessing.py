@@ -22,6 +22,8 @@ from sklearn.preprocessing import MinMaxScaler
 
 PROCESSED_DIR = Path("data/processed")
 SPLITS_DIR    = Path("data/splits")
+SCALER_PATH = PROCESSED_DIR / "scaler.pkl"
+FEATURE_SCALER_PATH = PROCESSED_DIR / "feature_scaler.pkl"
 
 # Kolom fitur dan target (hasil merge script)
 FEATURE_COLS = [
@@ -401,7 +403,7 @@ def create_all_sequences(
 
     Args:
         df: DataFrame hasil apply_differencing(), berisi kolom power_diff
-            dan FEATURE_COLS, sudah ternormalisasi.
+            dan FEATURE_COLS dalam skala asli.
         seq_len: Jumlah timestep per sequence.
 
     Returns:
@@ -415,7 +417,6 @@ def create_all_sequences(
 
     for session_id, group in df.groupby(SESSION_COL):
         session_data = group[input_cols].to_numpy(dtype=float)
-        session_data, _ = normalize_session(session_data)
         X_session, y_session = create_sequences_for_session(session_data, seq_len)
         if len(X_session) == 0 or len(y_session) == 0:
             logger.info("Sesi %s dilewati karena tidak cukup panjang.", session_id)
@@ -491,6 +492,103 @@ def split_data(
     }
 
 
+def fit_global_scalers(
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    n_feature_cols: int = len(FEATURE_COLS),
+) -> tuple[MinMaxScaler, MinMaxScaler]:
+    """Fit scaler global untuk fitur input dan target berbasis data training.
+
+    Data validasi/test tidak boleh ikut proses fit untuk mencegah data leakage.
+    Fitur input (batang kendali) dan target (power_diff) dipisah agar scaling
+    target dapat dipakai ulang secara langsung untuk inverse transform evaluasi.
+
+    Args:
+        X_train: Array input training, shape (n_samples, seq_len, n_features).
+        y_train: Array target training, shape (n_samples,).
+        n_feature_cols: Jumlah kolom fitur non-target di X (default: len(FEATURE_COLS)).
+
+    Returns:
+        Tuple (feature_scaler, target_scaler).
+    """
+    if X_train.ndim != 3:
+        raise ValueError("X_train harus 3D dengan shape (n_samples, seq_len, n_features)")
+
+    expected_features = n_feature_cols + 1
+    n_features = X_train.shape[-1]
+    if n_features != expected_features:
+        raise ValueError(
+            f"Jumlah fitur X_train tidak sesuai: expected={expected_features}, actual={n_features}"
+        )
+
+    feature_scaler = MinMaxScaler()
+    feature_scaler.fit(X_train[:, :, :n_feature_cols].reshape(-1, n_feature_cols))
+
+    target_scaler = MinMaxScaler()
+    target_scaler.fit(y_train.reshape(-1, 1))
+
+    logger.info(
+        "Global scaler di-fit dari data train: feature_cols=%s, target_col=power_diff",
+        n_feature_cols,
+    )
+    return feature_scaler, target_scaler
+
+
+def apply_global_scaling(
+    splits: dict[str, np.ndarray],
+    feature_scaler: MinMaxScaler,
+    target_scaler: MinMaxScaler,
+    n_feature_cols: int = len(FEATURE_COLS),
+) -> dict[str, np.ndarray]:
+    """Menerapkan scaling global ke semua split (train/val/test).
+
+    Strategi scaling:
+    - Kolom fitur input (batang kendali) diskalakan dengan feature_scaler.
+    - Kolom target historis di X (power_diff, kolom terakhir) diskalakan dengan target_scaler.
+    - y diskalakan dengan target_scaler.
+
+    Args:
+        splits: Dict hasil split_data().
+        feature_scaler: Scaler global untuk fitur input non-target.
+        target_scaler: Scaler global untuk target power_diff.
+        n_feature_cols: Jumlah kolom fitur non-target.
+
+    Returns:
+        Dict split baru yang sudah diskalakan.
+    """
+    scaled_splits: dict[str, np.ndarray] = {}
+    required_X = ["X_train", "X_val", "X_test"]
+    required_y = ["y_train", "y_val", "y_test"]
+
+    for key in required_X + required_y:
+        if key not in splits:
+            raise ValueError(f"Key split wajib tidak ditemukan: {key}")
+
+    for key in required_X:
+        X_array = np.asarray(splits[key], dtype=float).copy()
+        if X_array.ndim != 3:
+            raise ValueError(f"{key} harus 3D dengan shape (n_samples, seq_len, n_features)")
+
+        n_features = X_array.shape[-1]
+        expected_features = n_feature_cols + 1
+        if n_features != expected_features:
+            raise ValueError(
+                f"{key} memiliki jumlah fitur tidak valid: expected={expected_features}, actual={n_features}"
+            )
+
+        X_2d = X_array.reshape(-1, n_features)
+        X_2d[:, :n_feature_cols] = feature_scaler.transform(X_2d[:, :n_feature_cols])
+        X_2d[:, -1] = target_scaler.transform(X_2d[:, -1].reshape(-1, 1)).reshape(-1)
+        scaled_splits[key] = X_2d.reshape(X_array.shape)
+
+    for key in required_y:
+        y_array = np.asarray(splits[key], dtype=float).reshape(-1, 1)
+        scaled_splits[key] = target_scaler.transform(y_array).reshape(-1)
+
+    logger.info("Scaling global diterapkan ke seluruh split (X dan y).")
+    return scaled_splits
+
+
 def save_splits(splits: dict[str, np.ndarray], output_dir: str | Path) -> None:
     """Menyimpan semua array hasil split ke direktori sebagai file .npy.
 
@@ -528,15 +626,16 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
     """Menjalankan seluruh pipeline preprocessing dari merged data hingga splits tersimpan.
 
     Urutan pipeline:
-        load → inspect → clean → differencing → create_sequences → split → save
+        load → inspect → clean → differencing → create_sequences → split
+        → fit scaler global(train only) → scaling split → save scaler → save split
 
     Args:
         merged_filepath: Path ke merged_kartini.csv di data/processed/.
 
     Notes:
-        Normalisasi dilakukan per sesi di dalam create_all_sequences(),
-        bukan sebagai langkah pipeline tersendiri, karena setiap sesi
-        memiliki scaler-nya sendiri.
+        Scaling dilakukan secara global berbasis data train untuk mencegah
+        data leakage dan memastikan evaluasi/prediksi dapat di-inverse ke kW
+        secara konsisten.
     """
     logger.info("=== Memulai Pipeline Preprocessing ===")
 
@@ -546,7 +645,11 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
     df = apply_differencing(df)
     X, y = create_all_sequences(df, seq_len=SEQUENCE_LENGTH)
     splits = split_data(X, y)
-    save_splits(splits, SPLITS_DIR)
+    feature_scaler, target_scaler = fit_global_scalers(splits["X_train"], splits["y_train"])
+    scaled_splits = apply_global_scaling(splits, feature_scaler, target_scaler)
+    save_scaler(feature_scaler, FEATURE_SCALER_PATH)
+    save_scaler(target_scaler, SCALER_PATH)
+    save_splits(scaled_splits, SPLITS_DIR)
 
     logger.info("=== Pipeline Selesai ===")
 

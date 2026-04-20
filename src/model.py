@@ -6,18 +6,11 @@ Author: Ihsan
 Project: Reaktor Kartini LSTM Power Prediction
 """
 
+from io import StringIO
 import logging
+from pathlib import Path
 
 import tensorflow as tf
-from tensorflow.keras.layers import (
-    LSTM,
-    Dense,
-    Dropout,
-    Input,
-    BatchNormalization,
-)
-from tensorflow.keras.models import Sequential, Model
-from tensorflow.keras.optimizers import Adam
 
 logger = logging.getLogger(__name__)
 
@@ -58,13 +51,36 @@ def build_lstm_model(
     Returns:
         Model Keras yang sudah dikompilasi, siap untuk training.
     """
-    # TODO: Implementasikan stacked LSTM dengan loop atas lstm_units.
-    #       Layer LSTM terakhir harus return_sequences=False.
-    #       Layer LSTM sebelumnya harus return_sequences=True.
-    #       Tambahkan Dense(1) sebagai output layer (prediksi satu nilai daya).
-    #       Kompilasi dengan Adam dan metrik ['mae'].
-    #       Log ringkasan model dengan model.summary().
-    raise NotImplementedError
+    if not lstm_units:
+        raise ValueError("lstm_units tidak boleh kosong.")
+
+    model = tf.keras.Sequential(name="lstm_regression")
+    for index, units in enumerate(lstm_units):
+        if units <= 0:
+            raise ValueError(f"Unit LSTM harus > 0. Diterima: {units}")
+
+        return_sequences = index < len(lstm_units) - 1
+        if index == 0:
+            model.add(
+                tf.keras.layers.LSTM(
+                    units=units,
+                    return_sequences=return_sequences,
+                    input_shape=input_shape,
+                )
+            )
+        else:
+            model.add(tf.keras.layers.LSTM(units=units, return_sequences=return_sequences))
+        model.add(tf.keras.layers.Dropout(dropout_rate))
+
+    model.add(tf.keras.layers.Dense(1, name="power_output"))
+    model.compile(
+        optimizer=tf.keras.optimizers.Adam(learning_rate=learning_rate),
+        loss=loss,
+        metrics=["mae"],
+    )
+    logger.info("Model berhasil dibangun (tanpa BatchNormalization).")
+    logger.info("Ringkasan model:\n%s", get_model_summary(model))
+    return model
 
 
 def build_lstm_model_with_batchnorm(
@@ -87,9 +103,37 @@ def build_lstm_model_with_batchnorm(
     Returns:
         Model Keras yang sudah dikompilasi.
     """
-    # TODO: Sama seperti build_lstm_model() tetapi tambahkan BatchNormalization
-    #       setelah setiap LSTM layer dan sebelum Dropout.
-    raise NotImplementedError
+    if not lstm_units:
+        raise ValueError("lstm_units tidak boleh kosong.")
+
+    model = tf.keras.Sequential(name="lstm_batchnorm_regression")
+    for index, units in enumerate(lstm_units):
+        if units <= 0:
+            raise ValueError(f"Unit LSTM harus > 0. Diterima: {units}")
+
+        return_sequences = index < len(lstm_units) - 1
+        if index == 0:
+            model.add(
+                tf.keras.layers.LSTM(
+                    units=units,
+                    return_sequences=return_sequences,
+                    input_shape=input_shape,
+                )
+            )
+        else:
+            model.add(tf.keras.layers.LSTM(units=units, return_sequences=return_sequences))
+        model.add(tf.keras.layers.BatchNormalization())
+        model.add(tf.keras.layers.Dropout(dropout_rate))
+
+    model.add(tf.keras.layers.Dense(1, name="power_output"))
+    model.compile(
+        optimizer=tf.keras.optimizers.Adam(learning_rate=learning_rate),
+        loss=DEFAULT_LOSS,
+        metrics=["mae"],
+    )
+    logger.info("Model berhasil dibangun (dengan BatchNormalization).")
+    logger.info("Ringkasan model:\n%s", get_model_summary(model))
+    return model
 
 
 # ---------------------------------------------------------------------------
@@ -107,20 +151,26 @@ def get_model_summary(model: tf.keras.Model) -> str:
     Returns:
         String ringkasan model (output dari model.summary()).
     """
-    # TODO: Gunakan StringIO untuk menangkap output model.summary()
-    #       dan kembalikan sebagai string.
-    raise NotImplementedError
+    buffer = StringIO()
+
+    def write_line(line: str) -> None:
+        buffer.write(f"{line}\n")
+
+    model.summary(print_fn=write_line)
+    return buffer.getvalue()
 
 
-def save_model_summary(model: tf.keras.Model, filepath: str) -> None:
+def save_model_summary(model: tf.keras.Model, filepath: str | Path) -> None:
     """Menyimpan ringkasan arsitektur model ke file teks.
 
     Args:
         model: Model Keras yang sudah dibangun.
         filepath: Path file tujuan (misal: results/model_summary.txt).
     """
-    # TODO: Panggil get_model_summary() dan tulis hasilnya ke file.
-    raise NotImplementedError
+    output_path = Path(filepath)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(get_model_summary(model), encoding="utf-8")
+    logger.info("Ringkasan model tersimpan: %s", output_path)
 
 
 def count_parameters(model: tf.keras.Model) -> dict[str, int]:
@@ -132,9 +182,15 @@ def count_parameters(model: tf.keras.Model) -> dict[str, int]:
     Returns:
         Dict dengan keys 'trainable', 'non_trainable', 'total'.
     """
-    # TODO: Gunakan model.trainable_weights dan model.non_trainable_weights
-    #       untuk menghitung total parameter.
-    raise NotImplementedError
+    trainable = int(sum(tf.keras.backend.count_params(weight) for weight in model.trainable_weights))
+    non_trainable = int(
+        sum(tf.keras.backend.count_params(weight) for weight in model.non_trainable_weights)
+    )
+    return {
+        "trainable": trainable,
+        "non_trainable": non_trainable,
+        "total": trainable + non_trainable,
+    }
 
 
 # ---------------------------------------------------------------------------
