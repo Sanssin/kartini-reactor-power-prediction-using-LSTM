@@ -46,7 +46,7 @@ tf.random.set_seed(SEED)
 MODELS_DIR  = MODEL_DIR
 RESULTS_DIR = RESULT_DIR
 
-EPOCHS          = 10
+EPOCHS          = 50
 BATCH_SIZE      = 32
 PATIENCE        = 10    # untuk EarlyStopping
 

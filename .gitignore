@@ -38,9 +38,7 @@ data/raw/**
 !data/raw/**/README*
 
 # Parsed/processed datasets and split arrays
-data/processed/**
-!data/processed/.gitkeep
-data/splits/**
+#!data/processed/.gitkeep
 !data/splits/.gitkeep
 
 # Large data artifacts
@@ -55,12 +53,10 @@ data/**/*.h5
 data/**/*.hdf5
 data/**/*.npy
 data/**/*.npz
-data/**/*.pkl
 data/**/*.joblib
 
 # Trained models and heavy outputs
 models/**/*.h5
-models/**/*.keras
 models/**/*.ckpt
 models/**/*.pb
 models/**/*.tflite
