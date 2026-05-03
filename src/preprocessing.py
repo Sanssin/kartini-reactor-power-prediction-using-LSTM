@@ -54,11 +54,17 @@ PHYSICAL_MAX_KW = 250    # kapasitas desain TRIGA Mark II Kartini
 OPERATIONAL_MAX = 100    # batas operasi administratif saat ini
 
 # Hyperparameter preprocessing
-SEQUENCE_LENGTH     = 60    # jumlah timestep per input sequence (tuning diperlukan)
-MIN_SESSION_ROWS    = 100   # sesi dengan baris < ini dibuang (terlalu pendek untuk windowing)
+SEQUENCE_LENGTH     = 10    # Berdasarkan EDA (best lag = 0)
+RESAMPLE_FREQ       = "2s"  # Interval resampling 2 detik
+GAP_THRESHOLD       = pd.Timedelta(hours=1)  # Pecah sesi jika gap > 1 jam
+ZERO_POWER_CONTEXT  = 10    # Baris daya 0 yang disisakan sebelum startup
+MIN_SESSION_ROWS    = 20    # Sesi dengan baris < ini dibuang (min requirement for seq_len=10)
 TEST_SIZE           = 0.2   # proporsi sesi untuk test
 VAL_SIZE            = 0.1   # proporsi sesi untuk validasi
 RANDOM_SEED         = 42
+
+# File metadata hasil EDA
+ELIGIBLE_SESSIONS_PATH = BASE_DIR / "notebooks" / "results" / "eda_eligible_sessions.csv"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -144,77 +150,98 @@ def inspect_data(df: pd.DataFrame) -> None:
 # 2. Cleaning
 # ---------------------------------------------------------------------------
 
-def clean_data(df: pd.DataFrame) -> pd.DataFrame:
-    """Membersihkan data: menangani missing values, outlier sensor, dan sesi pendek.
+def _split_session_by_gap(session_df: pd.DataFrame) -> list[pd.DataFrame]:
+    """Memecah satu sesi menjadi beberapa sub-sesi jika terdapat gap waktu > GAP_THRESHOLD."""
+    session_df = session_df.sort_values(TIME_COL)
+    time_diffs = session_df[TIME_COL].diff()
+    gap_masks = time_diffs > GAP_THRESHOLD
+    
+    if not gap_masks.any():
+        return [session_df]
+    
+    # Buat marker grup baru setiap kali gap terlampaui
+    group_ids = gap_masks.cumsum()
+    sub_sessions = [group for _, group in session_df.groupby(group_ids)]
+    return sub_sessions
 
-    Catatan penting terkait batas fisika:
-    - Daya < PHYSICAL_MIN_KW (0 kW) atau > PHYSICAL_MAX_KW (250 kW) → error sensor → buang
-    - Daya > OPERATIONAL_MAX (100 kW) tapi <= PHYSICAL_MAX_KW → VALID, pertahankan
-    - Daya = 0 kW → fase shutdown/startup yang normal → pertahankan,
-      ditangani saat pembuatan sequences
-    - Batang kendali < 0% atau > 100% → error sensor → buang
+
+def _process_sub_session(df: pd.DataFrame, session_id: str, sub_idx: int) -> pd.DataFrame | None:
+    """Resampling, Interpolasi, dan Trimming untuk satu sub-sesi."""
+    if len(df) < 2:
+        return None
+
+    # A. Resampling & Interpolasi Linear
+    # Hanya resample kolom numerik (fitur & target)
+    cols_to_resample = FEATURE_COLS + [TARGET_COL]
+    df_resampled = df.set_index(TIME_COL)[cols_to_resample].resample(RESAMPLE_FREQ).mean()
+    df_resampled[cols_to_resample] = df_resampled[cols_to_resample].interpolate(method="linear")
+    df = df_resampled.dropna().reset_index()
+
+    if len(df) < MIN_SESSION_ROWS:
+        return None
+
+    # B. Trimming Zero Power Startup
+    # Cari indeks pertama di mana daya > 0.1 kW (threshold kecil untuk startup)
+    active_mask = df[TARGET_COL] > 0.1
+    if not active_mask.any():
+        return None
+    
+    first_active = df.index[active_mask][0]
+    start_trim = max(0, first_active - ZERO_POWER_CONTEXT)
+    df = df.iloc[start_trim:].reset_index(drop=True)
+
+    # C. Update Session ID
+    df[SESSION_COL] = f"{session_id}_sub{sub_idx}"
+    return df
+
+
+def clean_data(df: pd.DataFrame) -> pd.DataFrame:
+    """Membersihkan data: filter EDA, splitting gap, resampling, dan trimming.
 
     Args:
         df: DataFrame hasil load_merged_data().
 
     Returns:
-        DataFrame bersih, siap untuk differencing dan normalisasi.
-
-    Raises:
-        ValueError: Jika kolom TARGET_COL tidak ditemukan di DataFrame.
+        DataFrame bersih dengan interval waktu konstan 2 detik per sub-sesi.
     """
     if TARGET_COL not in df.columns:
         raise ValueError(f"Kolom target tidak ditemukan: {TARGET_COL}")
 
-    required_cols = [SESSION_COL, TIME_COL, *FEATURE_COLS, TARGET_COL]
-    missing_cols = [col for col in required_cols if col not in df.columns]
-    if missing_cols:
-        raise ValueError(f"Kolom wajib tidak ditemukan: {missing_cols}")
-
-    df = df.sort_values([SESSION_COL, TIME_COL]).copy()
+    # 1. Filter Sesi Valid (Berdasarkan EDA)
+    if ELIGIBLE_SESSIONS_PATH.exists():
+        eligible_df = pd.read_csv(ELIGIBLE_SESSIONS_PATH)
+        # Ambil session_id yang memiliki cukup_untuk_lstm == True
+        valid_sessions = eligible_df[eligible_df["cukup_untuk_lstm"] == True][SESSION_COL].unique()
+        df = df[df[SESSION_COL].isin(valid_sessions)].copy()
+        logger.info("Filter EDA: %s sesi dipertahankan.", df[SESSION_COL].nunique())
+    else:
+        logger.warning("File %s tidak ditemukan, filter EDA dilewati.", ELIGIBLE_SESSIONS_PATH)
 
     rows_before = len(df)
     sessions_before = df[SESSION_COL].nunique()
 
-    df[FEATURE_COLS + [TARGET_COL]] = (
-        df.groupby(SESSION_COL, group_keys=False)[FEATURE_COLS + [TARGET_COL]].ffill()
-    )
-    df = df.dropna(subset=FEATURE_COLS + [TARGET_COL])
+    # 2. Proses Per Sesi (Split -> Resample -> Trim)
+    processed_dfs = []
+    for session_id, session_group in df.groupby(SESSION_COL):
+        # A. Split jika ada gap > 1 jam
+        sub_sessions = _split_session_by_gap(session_group)
+        
+        for i, sub_df in enumerate(sub_sessions):
+            # B. Resample & Trim
+            clean_sub = _process_sub_session(sub_df, str(session_id), i)
+            if clean_sub is not None:
+                processed_dfs.append(clean_sub)
 
-    rows_after_ffill = len(df)
-    logger.info("Baris setelah ffill/drop NaN: %s (dibuang %s)", rows_after_ffill, rows_before - rows_after_ffill)
+    if not processed_dfs:
+        raise ValueError("Tidak ada data yang tersisa setelah proses cleaning/resampling.")
 
-    target_mask = (df[TARGET_COL] < PHYSICAL_MIN_KW) | (df[TARGET_COL] > PHYSICAL_MAX_KW)
-    feature_mask = pd.Series(False, index=df.index)
-    for col in FEATURE_COLS:
-        feature_mask = feature_mask | (df[col] < 0) | (df[col] > 100)
-
-    invalid_rows = target_mask | feature_mask
-    invalid_count = int(invalid_rows.sum())
-    if invalid_count > 0:
-        logger.info("Baris error sensor dibuang: %s", invalid_count)
-        df = df.loc[~invalid_rows].copy()
-
-    session_sizes = df.groupby(SESSION_COL).size()
-    short_sessions = session_sizes[session_sizes < MIN_SESSION_ROWS]
-    if not short_sessions.empty:
-        logger.info(
-            "Sesi terlalu pendek dibuang (%s sesi): %s",
-            len(short_sessions),
-            ", ".join(f"{session_id}({count})" for session_id, count in short_sessions.items()),
-        )
-        df = df[df[SESSION_COL].isin(session_sizes[session_sizes >= MIN_SESSION_ROWS].index)].copy()
-
-    df = df.reset_index(drop=True)
-
+    new_df = pd.concat(processed_dfs, ignore_index=True)
+    
     logger.info(
-        "Cleaning selesai: %s → %s baris, %s → %s sesi.",
-        rows_before,
-        len(df),
-        sessions_before,
-        df[SESSION_COL].nunique(),
+        "Cleaning & Resampling selesai: %s -> %s baris, %s -> %s sub-sesi.",
+        rows_before, len(new_df), sessions_before, new_df[SESSION_COL].nunique()
     )
-    return df
+    return new_df
 
 
 # ---------------------------------------------------------------------------
