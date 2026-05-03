@@ -29,7 +29,8 @@ from runtime_env import (
 logger = logging.getLogger(__name__)
 
 MODELS_DIR    = MODEL_DIR
-SEQUENCE_LENGTH = 60
+# SEQUENCE_LENGTH disesuaikan dengan EDA dan preprocessing terbaru
+SEQUENCE_LENGTH = 10
 PHYSICAL_MIN_KW = 0.0
 PHYSICAL_GUARD_MAX_KW = 120.0
 
@@ -110,45 +111,36 @@ def prepare_input_sequence(
 ) -> np.ndarray:
     """Mempersiapkan sequence input mentah menjadi format yang siap diprediksi.
 
+    PENTING: Fungsi ini mengikuti logika time-alignment baru:
+    - Rods(t) disandingkan dengan Power_Diff(t-1)
+
     Args:
-        raw_sequence: Array/list sequence historis.
-            - Univariate: shape (seq_len,), berisi power_diff dalam kW.
-            - Multivariate: shape (seq_len, n_features), kolom terakhir adalah
-              power_diff dalam kW, kolom sebelumnya fitur kontrol batang.
+        raw_sequence: Array/list sequence historis shape (seq_len, 4).
+                      Kolom: [rod1, rod2, rod3, power_diff]
         scaler: Objek MinMaxScaler target (power_diff) hasil training.
         seq_len: Panjang sequence yang diharapkan model.
-        feature_scaler: Scaler untuk fitur non-target (wajib jika multivariate).
+        feature_scaler: Scaler untuk fitur non-target.
 
     Returns:
-        Array dengan shape (1, seq_len, n_features) siap untuk model.predict().
-
-    Raises:
-        ValueError: Jika panjang raw_sequence tidak sama dengan seq_len.
+        Array dengan shape (1, seq_len, 4) siap untuk model.predict().
     """
     sequence = np.asarray(raw_sequence, dtype=float)
-    if sequence.ndim == 1:
-        sequence = sequence.reshape(-1, 1)
-
-    if sequence.ndim != 2:
-        raise ValueError("raw_sequence harus 1D atau 2D.")
+    if sequence.ndim != 2 or sequence.shape[1] != 4:
+        raise ValueError("raw_sequence harus 2D dengan 4 kolom [rod1, rod2, rod3, power_diff].")
 
     if sequence.shape[0] != seq_len:
         raise ValueError(f"Panjang raw_sequence harus {seq_len}, diterima {sequence.shape[0]}.")
 
     scaled_sequence = sequence.copy()
-    n_features = scaled_sequence.shape[1]
-    if n_features == 1:
-        scaled_sequence = scaler.transform(scaled_sequence)
-    else:
-        if feature_scaler is None:
-            raise ValueError("feature_scaler wajib disediakan untuk sequence multivariate.")
-        n_feature_cols = n_features - 1
-        scaled_sequence[:, :n_feature_cols] = feature_scaler.transform(
-            scaled_sequence[:, :n_feature_cols]
-        )
-        scaled_sequence[:, -1] = scaler.transform(scaled_sequence[:, -1].reshape(-1, 1)).reshape(-1)
+    if feature_scaler is None:
+        raise ValueError("feature_scaler wajib disediakan untuk sequence multivariate.")
+    
+    # Scale rods
+    scaled_sequence[:, :3] = feature_scaler.transform(scaled_sequence[:, :3])
+    # Scale power_diff
+    scaled_sequence[:, 3] = scaler.transform(scaled_sequence[:, 3].reshape(-1, 1)).reshape(-1)
 
-    return scaled_sequence.reshape(1, seq_len, n_features)
+    return scaled_sequence.reshape(1, seq_len, 4)
 
 
 # ---------------------------------------------------------------------------
@@ -168,13 +160,9 @@ def predict_next_power(
         input_sequence: Array hasil prepare_input_sequence().
         scaler: Objek MinMaxScaler untuk inverse transform hasil prediksi.
         last_known_power_kw: Daya absolut terakhir yang diketahui (kW).
-            Jika diberikan, output akan direkonstruksi menjadi daya absolut
-            dan diterapkan guard fisika 0..100 kW.
 
     Returns:
-        Nilai prediksi dalam satuan kW:
-            - Jika last_known_power_kw diberikan: daya absolut (guarded).
-            - Jika None: prediksi power_diff (delta daya).
+        Nilai prediksi dalam satuan kW (absolut jika last_known diberikan).
     """
     prediction_scaled = model.predict(input_sequence, verbose=0).reshape(-1, 1)
     predicted_diff_kw = float(scaler.inverse_transform(prediction_scaled).reshape(-1)[0])
@@ -189,69 +177,52 @@ def predict_next_power(
 def predict_multi_step(
     model: tf.keras.Model,
     initial_sequence: np.ndarray,
+    rod_scenario: np.ndarray,
     scaler: MinMaxScaler,
-    n_steps: int,
-    feature_scaler: MinMaxScaler | None = None,
-    initial_last_power_kw: float | None = None,
+    feature_scaler: MinMaxScaler,
+    initial_last_power_kw: float,
 ) -> np.ndarray:
-    """Memprediksi beberapa timestep ke depan secara iteratif (autoregressive).
-
-    Setiap prediksi digunakan sebagai input untuk prediksi berikutnya.
-    Catatan: error dapat terakumulasi semakin jauh horizon prediksi.
+    """Memprediksi daya ke depan secara autoregresif berdasarkan skenario rod.
 
     Args:
         model: Model LSTM terlatih.
-        initial_sequence: Sequence awal (belum dinormalisasi), shape (seq_len, n_features)
-            atau (seq_len,) untuk univariate.
-        scaler: Objek MinMaxScaler target (power_diff).
-        n_steps: Jumlah timestep ke depan yang ingin diprediksi.
-        feature_scaler: Scaler fitur non-target (wajib jika multivariate).
-        initial_last_power_kw: Daya absolut terakhir sebelum prediksi dimulai.
-            Jika diberikan, output akan berupa daya absolut dengan guard 0..100 kW.
+        initial_sequence: Sequence awal shape (seq_len, 4).
+        rod_scenario: Array posisi rod masa depan shape (n_steps, 3).
+        scaler: Scaler target.
+        feature_scaler: Scaler fitur.
+        initial_last_power_kw: Daya absolut saat ini (t=0).
 
     Returns:
-        Array prediksi (kW) sepanjang n_steps.
+        Array daya absolut (kW) sepanjang len(rod_scenario).
     """
-    if n_steps <= 0:
-        raise ValueError("n_steps harus > 0.")
-
-    sequence = np.asarray(initial_sequence, dtype=float)
-    if sequence.ndim == 1:
-        sequence = sequence.reshape(-1, 1)
-    if sequence.shape[0] != SEQUENCE_LENGTH:
-        raise ValueError(
-            f"Panjang initial_sequence harus {SEQUENCE_LENGTH}, diterima {sequence.shape[0]}."
-        )
-
+    n_steps = len(rod_scenario)
     predictions: list[float] = []
-    current_sequence = sequence.copy()
+    
+    # current_sequence menyimpan [rod(t), power_diff(t-1)]
+    current_sequence = initial_sequence.copy()
     current_last_power = initial_last_power_kw
 
-    for _ in range(n_steps):
-        input_sequence = prepare_input_sequence(
-            raw_sequence=current_sequence,
-            scaler=scaler,
-            seq_len=SEQUENCE_LENGTH,
-            feature_scaler=feature_scaler,
+    for t in range(n_steps):
+        # 1. Siapkan input
+        input_seq = prepare_input_sequence(
+            current_sequence, scaler, SEQUENCE_LENGTH, feature_scaler
         )
-        next_value = predict_next_power(
-            model=model,
-            input_sequence=input_sequence,
-            scaler=scaler,
-            last_known_power_kw=current_last_power,
-        )
-        predictions.append(next_value)
-
-        if current_last_power is not None:
-            predicted_diff = next_value - current_last_power
-            current_last_power = next_value
-            target_for_window = predicted_diff
-        else:
-            target_for_window = next_value
-
-        next_row = current_sequence[-1].copy()
-        next_row[-1] = target_for_window
-        current_sequence = np.vstack([current_sequence[1:], next_row])
+        
+        # 2. Prediksi power_diff(t)
+        diff_pred = predict_next_power(model, input_seq, scaler, last_known_power_kw=None)
+        
+        # 3. Hitung daya absolut(t)
+        power_abs = apply_power_guard(current_last_power + diff_pred)
+        predictions.append(power_abs)
+        
+        # 4. Update sequence untuk timestep berikutnya (t+1)
+        #    Rods untuk t+1 diambil dari skenario
+        #    Power_diff untuk t+1 adalah hasil prediksi t tadi
+        if t < n_steps - 1:
+            next_rods = rod_scenario[t + 1]
+            next_row = np.array([*next_rods, diff_pred])
+            current_sequence = np.vstack([current_sequence[1:], next_row])
+            current_last_power = power_abs
 
     return np.asarray(predictions, dtype=float)
 
@@ -261,26 +232,7 @@ def predict_multi_step(
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    # TODO: Setelah model tersedia, ganti placeholder di bawah ini dengan:
-    #   - Path model aktual
-    #   - Data sequence input aktual (60 nilai daya historis terakhir dalam kW)
-
     ensure_directories()
     enable_gpu_memory_growth()
     verify_setup()
-    logger.info("Memuat model dan scaler...")
-    # model = load_model(MODELS_DIR / "neutron_best.keras")
-    # target_scaler, feature_scaler = load_inference_scalers()
-
-    # Contoh: prediksi 1 step ke depan
-    # sample_sequence shape: (60, 4)
-    # [safety_rod_pct, compensation_rod_pct, regulator_rod_pct, power_diff_kw]
-    # result = predict_next_power(
-    #     model=model,
-    #     input_sequence=prepare_input_sequence(sample_sequence, target_scaler, feature_scaler=feature_scaler),
-    #     scaler=target_scaler,
-    #     last_known_power_kw=52.0,
-    # )
-    # logger.info("Prediksi daya berikutnya: %.2f kW", result)
-
-    logger.info("Modul predict.py siap — implementasikan setelah model tersedia.")
+    logger.info("Modul predict.py siap — gunakan forecast_example.py untuk simulasi 10 menit.")

@@ -44,17 +44,16 @@ def compute_metrics(
     y_true: np.ndarray,
     y_pred: np.ndarray,
 ) -> dict[str, float]:
-    """Menghitung empat metrik evaluasi standar untuk regresi time series.
+    """Menghitung metrik evaluasi standar untuk regresi time series.
 
     Semua input harus sudah dalam satuan asli (kW), bukan nilai yang dinormalisasi.
 
     Args:
-        y_true: Array nilai daya aktual dalam kW.
-        y_pred: Array nilai daya prediksi dalam kW.
+        y_true: Array nilai perubahan daya aktual dalam kW.
+        y_pred: Array nilai perubahan daya prediksi dalam kW.
 
     Returns:
-        Dict berisi nilai RMSE, MAE, MAPE, dan R².
-        Contoh: {'rmse': 1.23, 'mae': 0.98, 'mape': 2.34, 'r2': 0.97}
+        Dict berisi nilai RMSE, MAE, MAPE, R², dan MDA.
     """
     y_true = np.asarray(y_true, dtype=float).reshape(-1)
     y_pred = np.asarray(y_pred, dtype=float).reshape(-1)
@@ -66,14 +65,20 @@ def compute_metrics(
     denominator = np.where(np.abs(y_true) < 1e-8, np.nan, np.abs(y_true))
     mape = float(np.nanmean(np.abs((y_true - y_pred) / denominator)) * 100)
     r2 = float(r2_score(y_true, y_pred))
+    
+    # Mean Directional Accuracy (MDA)
+    sign_true = np.sign(y_true)
+    sign_pred = np.sign(y_pred)
+    mda = float(np.mean(sign_true == sign_pred) * 100)
 
-    metrics = {"rmse": rmse, "mae": mae, "mape": mape, "r2": r2}
+    metrics = {"rmse": rmse, "mae": mae, "mape": mape, "r2": r2, "mda": mda}
     logger.info(
-        "Metrik evaluasi | RMSE: %.6f | MAE: %.6f | MAPE: %.6f%% | R2: %.6f",
+        "Metrik evaluasi | RMSE: %.6f | MAE: %.6f | MAPE: %.6f%% | R2: %.6f | MDA: %.2f%%",
         rmse,
         mae,
         mape,
         r2,
+        mda,
     )
     return metrics
 
@@ -126,9 +131,9 @@ def plot_predictions(
     y_true_kw: np.ndarray,
     y_pred_kw: np.ndarray,
     output_path: str | Path,
-    title: str = "Prediksi vs Aktual — Daya Reaktor Kartini",
+    title: str = "Prediksi vs Aktual — Perubahan Daya (∆kW)",
 ) -> None:
-    """Membuat plot perbandingan nilai daya aktual vs prediksi model.
+    """Membuat plot perbandingan nilai perubahan daya aktual vs prediksi model.
 
     Args:
         y_true_kw: Array nilai aktual dalam kW.
@@ -141,19 +146,23 @@ def plot_predictions(
 
     rmse = float(np.sqrt(mean_squared_error(y_true_kw, y_pred_kw)))
     mae = float(mean_absolute_error(y_true_kw, y_pred_kw))
+    
+    sign_true = np.sign(y_true_kw)
+    sign_pred = np.sign(y_pred_kw)
+    mda = float(np.mean(sign_true == sign_pred) * 100)
 
     plt.figure(figsize=(12, 5))
     plt.plot(y_true_kw, label="Aktual", color="royalblue", linewidth=1.2)
     plt.plot(y_pred_kw, label="Prediksi", color="orangered", linewidth=1.2, alpha=0.9)
     plt.title(title)
     plt.xlabel("Timestep")
-    plt.ylabel("Daya (kW)")
+    plt.ylabel("Perubahan Daya (∆kW)")
     plt.grid(True, alpha=0.3)
     plt.legend()
     plt.text(
         0.01,
         0.95,
-        f"RMSE: {rmse:.3f} | MAE: {mae:.3f}",
+        f"RMSE: {rmse:.3f} | MAE: {mae:.3f} | MDA: {mda:.1f}%",
         transform=plt.gca().transAxes,
         verticalalignment="top",
         bbox={"facecolor": "white", "alpha": 0.8, "edgecolor": "gray"},
@@ -188,8 +197,8 @@ def plot_scatter(
     plt.figure(figsize=(6, 6))
     plt.scatter(y_true_kw, y_pred_kw, s=8, alpha=0.35, color="teal")
     plt.plot([min_val, max_val], [min_val, max_val], linestyle="--", color="black", linewidth=1.2)
-    plt.xlabel("Aktual (kW)")
-    plt.ylabel("Prediksi (kW)")
+    plt.xlabel("Aktual (∆kW)")
+    plt.ylabel("Prediksi (∆kW)")
     plt.title(f"Scatter Aktual vs Prediksi (R²={r2:.4f})")
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
@@ -209,8 +218,8 @@ def plot_residuals(
     pada kondisi operasi tertentu (misal: daya tinggi vs rendah).
 
     Args:
-        y_true_kw: Array nilai aktual dalam kW.
-        y_pred_kw: Array nilai prediksi dalam kW.
+        y_true_kw: Array nilai perubahan daya aktual dalam kW.
+        y_pred_kw: Array nilai perubahan daya prediksi dalam kW.
         output_path: Path file gambar tujuan (misal: results/plot_residual.png).
     """
     output_file = Path(output_path)
@@ -225,8 +234,8 @@ def plot_residuals(
     plt.fill_between(timesteps, residuals, 0.0, where=residuals >= 0, color="green", alpha=0.2)
     plt.fill_between(timesteps, residuals, 0.0, where=residuals < 0, color="red", alpha=0.2)
     plt.xlabel("Timestep")
-    plt.ylabel("Residual (kW)")
-    plt.title("Residual Sepanjang Waktu")
+    plt.ylabel("Residual (∆kW)")
+    plt.title("Residual Perubahan Daya Sepanjang Waktu")
     plt.grid(True, alpha=0.3)
     plt.legend()
     plt.tight_layout()

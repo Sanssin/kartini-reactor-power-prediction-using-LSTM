@@ -383,33 +383,25 @@ def create_sequences_for_session(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Membuat pasangan (X, y) dari data satu sesi menggunakan sliding window.
 
-    Setiap X[i] adalah window seq_len timestep semua fitur (batang kendali +
-    power_diff), dan y[i] adalah nilai power_diff satu timestep berikutnya.
+    Penyelarasan Waktu (Time-Alignment):
+    - Fitur Batang Kendali: Menggunakan posisi saat ini (t-seq_len+1 s/d t)
+    - Fitur Power Diff: Menggunakan histori perubahan (t-seq_len s/d t-1)
+    - Target: Perubahan daya saat ini (t)
 
-    PENTING: Fungsi ini hanya dipanggil untuk SATU SESI sekaligus.
-    Jangan memanggil fungsi ini pada data gabungan lintas sesi, karena akan
-    membuat window yang melintasi batas sesi (data tidak kontinu).
-
-    Contoh (seq_len=3, 1 fitur):
-        data = [1, 2, 3, 4, 5]
-        X = [[1,2,3], [2,3,4]]   shape: (2, 3, 1)
-        y = [4, 5]               shape: (2,)
+    Hal ini memungkinkan model mempelajari dampak langsung aksi batang kendali
+    terhadap perubahan daya pada timestep yang sama.
 
     Args:
-        data: Array 2D shape (n_timesteps, n_features) untuk SATU sesi.
-              Kolom terakhir diasumsikan sebagai target (power_diff).
+        data: Array 2D shape (n_timesteps, 4). Kolom: [rod1, rod2, rod3, power_diff].
         seq_len: Jumlah timestep per input sequence.
 
     Returns:
         Tuple (X, y):
-            X shape: (n_samples, seq_len, n_features)
+            X shape: (n_samples, seq_len, 4)
             y shape: (n_samples,)
-        Mengembalikan (None, None) jika sesi terlalu pendek.
-
-    Raises:
-        ValueError: Jika seq_len >= panjang data sesi.
     """
     n_timesteps = len(data)
+    # Butuh minimal seq_len + 1 baris untuk menyelaraskan rods(t) dengan power(t)
     if n_timesteps <= seq_len:
         logger.warning(
             "Sesi terlalu pendek: %s baris <= seq_len %s, dilewati.",
@@ -422,8 +414,20 @@ def create_sequences_for_session(
         return empty_X, empty_y
 
     X, y = [], []
+    # Loop hingga n_timesteps - seq_len agar data[index + seq_len] (waktu t) tersedia
     for index in range(n_timesteps - seq_len):
-        X.append(data[index : index + seq_len, :])
+        # 1. Ambil histori power_diff (t-seq_len s/d t-1)
+        power_hist = data[index : index + seq_len, -1:]
+        
+        # 2. Ambil posisi batang kendali saat ini (t-seq_len+1 s/d t)
+        #    Kita geser maju 1 langkah dibanding power_hist
+        rods_current = data[index + 1 : index + seq_len + 1, :3]
+        
+        # 3. Gabungkan menjadi satu sequence [rods, power_diff]
+        #    Urutan kolom: rod1, rod2, rod3, power_diff (sesuai fit scaler)
+        combined_seq = np.hstack([rods_current, power_hist])
+        
+        X.append(combined_seq)
         y.append(data[index + seq_len, -1])
 
     return np.asarray(X), np.asarray(y)

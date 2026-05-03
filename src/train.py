@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import tensorflow as tf
 
-from model import build_lstm_model_with_batchnorm, count_parameters, save_model_summary
+from model import build_lstm_model_with_layernorm, count_parameters, save_model_summary
 from preprocessing import load_splits
 from runtime_env import (
     BASE_DIR,
@@ -46,9 +46,9 @@ tf.random.set_seed(SEED)
 MODELS_DIR  = MODEL_DIR
 RESULTS_DIR = RESULT_DIR
 
-EPOCHS          = 50
-BATCH_SIZE      = 32
-PATIENCE        = 10    # untuk EarlyStopping
+EPOCHS          = 100
+BATCH_SIZE      = 64
+PATIENCE        = 15    # untuk EarlyStopping
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -227,7 +227,7 @@ def run_training_pipeline(model_name: str = "neutron") -> None:
     X_val, y_val = splits["X_val"], splits["y_val"]
     input_shape = (X_train.shape[1], X_train.shape[2])
 
-    model = build_lstm_model_with_batchnorm(input_shape=input_shape)
+    model = build_lstm_model_with_layernorm(input_shape=input_shape)
     param_info = count_parameters(model)
     logger.info(
         "Parameter model: trainable=%s, non_trainable=%s, total=%s",
