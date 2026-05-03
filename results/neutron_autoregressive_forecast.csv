@@ -1,11 +1,3 @@
-step,predicted_power_kw
-1,0.0
-2,0.0
-3,0.0
-4,0.0
-5,0.0
-6,0.0
-7,0.0
-8,0.0
-9,0.0
-10,0.0
+version https://git-lfs.github.com/spec/v1
+oid sha256:311795a00a2050b233135693eddb7f7877e9f7e60813be8bb124da68a3feb337
+size 96
