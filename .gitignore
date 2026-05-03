@@ -31,7 +31,7 @@ Desktop.ini
 *.cer
 
 # Raw reactor data (keep helper scripts/docs only)
-data/raw/**
+#data/raw/**
 !data/raw/**/
 !data/raw/**/*.py
 !data/raw/**/.gitkeep
@@ -42,7 +42,7 @@ data/raw/**
 !data/splits/.gitkeep
 
 # Large data artifacts
-data/**/*.csv
+#data/**/*.csv
 data/**/*.json
 data/**/*.jsonl
 data/**/*.xlsx
