@@ -13,7 +13,7 @@ import numpy as np
 import tensorflow as tf
 from sklearn.preprocessing import MinMaxScaler
 
-from preprocessing import load_scaler
+from preprocessing import load_scaler, SEQUENCE_LENGTH
 from runtime_env import (
     BASE_DIR,
     DATA_DIR,
@@ -29,8 +29,6 @@ from runtime_env import (
 logger = logging.getLogger(__name__)
 
 MODELS_DIR    = MODEL_DIR
-# SEQUENCE_LENGTH disesuaikan dengan EDA dan preprocessing terbaru
-SEQUENCE_LENGTH = 10
 PHYSICAL_MIN_KW = 0.0
 PHYSICAL_GUARD_MAX_KW = 120.0
 
