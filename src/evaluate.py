@@ -231,8 +231,8 @@ def plot_residuals(
     plt.figure(figsize=(12, 5))
     plt.plot(timesteps, residuals, color="purple", linewidth=1.0, label="Residual (aktual - prediksi)")
     plt.axhline(0.0, color="black", linestyle="--", linewidth=1.0)
-    plt.fill_between(timesteps, residuals, 0.0, where=residuals >= 0, color="green", alpha=0.2)
-    plt.fill_between(timesteps, residuals, 0.0, where=residuals < 0, color="red", alpha=0.2)
+    plt.fill_between(timesteps, residuals, 0.0, where=(residuals >= 0).tolist(), color="green", alpha=0.2)
+    plt.fill_between(timesteps, residuals, 0.0, where=(residuals < 0).tolist(), color="red", alpha=0.2)
     plt.xlabel("Timestep")
     plt.ylabel("Residual (∆kW)")
     plt.title("Residual Perubahan Daya Sepanjang Waktu")
@@ -269,10 +269,10 @@ def run_evaluation_pipeline(model_path: str | Path, model_name: str = "neutron")
     splits = load_splits(SPLITS_DIR)
     X_test = splits["X_test"]
     y_test = splits["y_test"]
-    scaler = load_scaler(PROCESSED_DIR / "scaler.pkl")
+    target_scaler = load_scaler(PROCESSED_DIR / "target_scaler.pkl")
 
-    y_pred_kw, _ = predict_on_test(model=model, X_test=X_test, scaler=scaler)
-    y_true_kw = scaler.inverse_transform(y_test.reshape(-1, 1)).reshape(-1)
+    y_pred_kw, _ = predict_on_test(model=model, X_test=X_test, scaler=target_scaler)
+    y_true_kw = target_scaler.inverse_transform(y_test.reshape(-1, 1)).reshape(-1)
 
     metrics = compute_metrics(y_true=y_true_kw, y_pred=y_pred_kw)
     save_metrics(metrics, RESULTS_DIR / f"{model_name}_metrics.json")

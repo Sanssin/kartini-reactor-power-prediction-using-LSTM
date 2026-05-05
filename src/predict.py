@@ -37,6 +37,12 @@ PHYSICAL_GUARD_MAX_KW = 120.0
 # 1. Load Artefak yang Diperlukan
 # ---------------------------------------------------------------------------
 
+@tf.keras.utils.register_keras_serializable()
+class FixedDense(tf.keras.layers.Dense):
+    def __init__(self, *args, **kwargs):
+        kwargs.pop('quantization_config', None)
+        super().__init__(*args, **kwargs)
+
 def load_model(model_path: str | Path) -> tf.keras.Model:
     """Memuat model LSTM terlatih dari file.
 
@@ -53,8 +59,9 @@ def load_model(model_path: str | Path) -> tf.keras.Model:
     if not model_file.exists():
         raise FileNotFoundError(f"File model tidak ditemukan: {model_file}")
 
-    model = tf.keras.models.load_model(model_file)
-    logger.info("Model dimuat: %s", model_file)
+    custom_objects = {"Dense": FixedDense}
+    model = tf.keras.models.load_model(model_file, custom_objects=custom_objects, compile=False)
+    logger.info("Model dimuat dengan custom Dense (compile=False): %s", model_file)
     return model
 
 

@@ -56,12 +56,13 @@ data/**/*.npz
 data/**/*.joblib
 
 # Trained models and heavy outputs
+#models/**/*.keras
 models/**/*.h5
 models/**/*.ckpt
 models/**/*.pb
 models/**/*.tflite
-results/**/*.png
-results/**/*.jpg
-results/**/*.jpeg
+#results/**/*.png
+#results/**/*.jpg
+#results/**/*.jpeg
 results/**/*.svg
 results/**/*.pdf

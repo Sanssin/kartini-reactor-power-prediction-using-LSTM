@@ -32,7 +32,7 @@ from runtime_env import (
 # Konfigurasi
 # ---------------------------------------------------------------------------
 
-SCALER_PATH = PROCESSED_DIR / "scaler.pkl"
+TARGET_SCALER_PATH = PROCESSED_DIR / "target_scaler.pkl"
 FEATURE_SCALER_PATH = PROCESSED_DIR / "feature_scaler.pkl"
 
 # Kolom fitur dan target (hasil merge script)
@@ -54,11 +54,19 @@ PHYSICAL_MAX_KW = 250    # kapasitas desain TRIGA Mark II Kartini
 OPERATIONAL_MAX = 100    # batas operasi administratif saat ini
 
 # Hyperparameter preprocessing
-SEQUENCE_LENGTH     = 10    # Berdasarkan EDA (best lag = 0)
+# SEQUENCE_LENGTH: jumlah timestep per input window LSTM.
+# Nilai sementara — harus diperbarui dari hasil ACF/PACF Δdaya di EDA
+# Fase B (notebook 01_explorasi_data.ipynb, setelah resampling ke 2s).
+# Jangan gunakan hasil cross-correlation data mentah karena interval
+# sampling tidak seragam (std ~77 detik) sehingga lag=0 tidak valid.
+SEQUENCE_LENGTH     = 60    # TODO: perbarui dari hasil ACF/PACF EDA Fase B
 RESAMPLE_FREQ       = "2s"  # Interval resampling 2 detik
-GAP_THRESHOLD       = pd.Timedelta(hours=1)  # Pecah sesi jika gap > 1 jam
-ZERO_POWER_CONTEXT  = 10    # Baris daya 0 yang disisakan sebelum startup
-MIN_SESSION_ROWS    = 20    # Sesi dengan baris < ini dibuang (min requirement for seq_len=10)
+GAP_THRESHOLD       = pd.Timedelta(minutes=30)  # Pecah sesi jika gap > 30 menit
+ZERO_POWER_CONTEXT  = 10    # Baris zero-power yang disisakan di awal (sebelum daya naik)
+                            # dan di akhir (setelah daya turun) setiap sub-sesi.
+                            # Nilai 10 × 2s = 20 detik konteks, cukup untuk mencakup
+                            # jeda ~30 detik antara gerakan rod pertama dan respons daya.
+MIN_SESSION_ROWS    = 63    # Sesi dengan baris < ini dibuang (min requirement for seq_len=10)
 TEST_SIZE           = 0.2   # proporsi sesi untuk test
 VAL_SIZE            = 0.1   # proporsi sesi untuk validasi
 RANDOM_SEED         = 42
@@ -81,17 +89,6 @@ def load_merged_data(filepath: str | Path) -> pd.DataFrame:
     sesi operasi harian. Setiap sesi diidentifikasi oleh kolom session_id.
     Data sudah dalam format bersih dengan nama kolom standar.
 
-    Args:
-        filepath: Path ke file merged_kartini.csv (default: data/processed/).
-
-    Returns:
-        DataFrame berisi data gabungan seluruh sesi operasi, diurutkan
-        berdasarkan session_id dan timestamp.
-
-    Raises:
-        FileNotFoundError: Jika file tidak ditemukan di path yang diberikan.
-        ValueError: Jika kolom wajib (session_id, timestamp, fitur, target)
-                    tidak ditemukan di file.
     """
     filepath = Path(filepath)
 
@@ -166,7 +163,25 @@ def _split_session_by_gap(session_df: pd.DataFrame) -> list[pd.DataFrame]:
 
 
 def _process_sub_session(df: pd.DataFrame, session_id: str, sub_idx: int) -> pd.DataFrame | None:
-    """Resampling, Interpolasi, dan Trimming untuk satu sub-sesi."""
+    """Resampling, interpolasi, dan trimming zero-power untuk satu sub-sesi.
+
+    Urutan operasi:
+        A. Resample ke interval seragam (RESAMPLE_FREQ) + interpolasi linear.
+           Tanpa resampling, interval yang tidak seragam (std ~77 detik pada
+           data mentah) membuat ACF/PACF dan sequence window tidak valid.
+        B. Trim prefix zero-power: sisakan ZERO_POWER_CONTEXT baris sebelum
+           daya mulai naik. Ini mencakup jeda ~30 detik antara gerakan rod
+           pertama dan respons daya yang mulai terukur.
+        C. Trim suffix zero-power: sisakan ZERO_POWER_CONTEXT baris setelah
+           daya terakhir kali aktif. Baris zero ini muncul karena safety rod
+           belum dijatuhkan, tetapi reaktor sudah tidak menghasilkan daya.
+           Sisakan 10 baris sebagai konteks simetris dengan prefix.
+        D. Validasi panjang minimum setelah kedua trimming dan update session_id.
+
+    Catatan: model digunakan saat operasi normal (bukan saat startup/shutdown),
+    namun data startup dimasukkan ke training karena menunjukkan respons
+    daya terhadap perubahan rod paling jelas.
+    """
     if len(df) < 2:
         return None
 
@@ -180,29 +195,43 @@ def _process_sub_session(df: pd.DataFrame, session_id: str, sub_idx: int) -> pd.
     if len(df) < MIN_SESSION_ROWS:
         return None
 
-    # B. Trimming Zero Power Startup
-    # Cari indeks pertama di mana daya > 0.1 kW (threshold kecil untuk startup)
+    # B. Trim prefix zero-power (startup)
+    # Cari indeks pertama di mana daya > 0.1 kW.
+    # Sisakan ZERO_POWER_CONTEXT baris sebelumnya agar model belajar
+    # konteks temporal jeda ~30 detik sebelum daya mulai naik.
     active_mask = df[TARGET_COL] > 0.1
     if not active_mask.any():
         return None
-    
+
     first_active = df.index[active_mask][0]
     start_trim = max(0, first_active - ZERO_POWER_CONTEXT)
     df = df.iloc[start_trim:].reset_index(drop=True)
 
-    # C. Update Session ID
+    # C. Trim suffix zero-power (post-operasi)
+    # Setelah trim prefix, cari indeks terakhir daya masih aktif.
+    # Sisakan ZERO_POWER_CONTEXT baris sesudahnya (simetris dengan prefix) —
+    # konteks ini menunjukkan pola daya menuju nol sebelum shutdown penuh.
+    # Baris setelah ZERO_POWER_CONTEXT terakhir dibuang karena sudah
+    # bukan bagian dari dinamika operasional yang relevan.
+    active_mask_post = df[TARGET_COL] > 0.1
+    if not active_mask_post.any():
+        return None
+
+    last_active = df.index[active_mask_post][-1]
+    end_trim = min(len(df), last_active + 1 + ZERO_POWER_CONTEXT)
+    df = df.iloc[:end_trim].reset_index(drop=True)
+
+    # Validasi panjang minimum setelah kedua trimming
+    if len(df) < MIN_SESSION_ROWS:
+        return None
+
+    # D. Update Session ID
     df[SESSION_COL] = f"{session_id}_sub{sub_idx}"
     return df
 
 
 def clean_data(df: pd.DataFrame) -> pd.DataFrame:
     """Membersihkan data: filter EDA, splitting gap, resampling, dan trimming.
-
-    Args:
-        df: DataFrame hasil load_merged_data().
-
-    Returns:
-        DataFrame bersih dengan interval waktu konstan 2 detik per sub-sesi.
     """
     if TARGET_COL not in df.columns:
         raise ValueError(f"Kolom target tidak ditemukan: {TARGET_COL}")
@@ -223,7 +252,7 @@ def clean_data(df: pd.DataFrame) -> pd.DataFrame:
     # 2. Proses Per Sesi (Split -> Resample -> Trim)
     processed_dfs = []
     for session_id, session_group in df.groupby(SESSION_COL):
-        # A. Split jika ada gap > 1 jam
+        # A. Split jika ada gap > 30 menit
         sub_sessions = _split_session_by_gap(session_group)
         
         for i, sub_df in enumerate(sub_sessions):
@@ -257,19 +286,6 @@ def apply_differencing(df: pd.DataFrame) -> pd.DataFrame:
 
     Hasilnya adalah kolom baru 'power_diff' yang merepresentasikan perubahan
     daya (Δdaya) antar timestep, bukan nilai daya absolut.
-
-    Args:
-        df: DataFrame hasil clean_data().
-
-    Returns:
-        DataFrame dengan kolom tambahan 'power_diff'. Baris pertama setiap
-        sesi (yang menghasilkan NaN dari diff) akan di-drop.
-
-    Notes:
-        - Prediksi model adalah Δdaya, bukan daya absolut
-        - Rekonstruksi nilai asli dilakukan di tahap inverse_transform:
-          daya[t] = daya[t-1] + Δdaya_prediksi[t]
-        - Verifikasi stasionaritas setelah differencing dianjurkan via ADF
     """
     df = df.sort_values([SESSION_COL, TIME_COL]).copy()
     df["power_diff"] = df.groupby(SESSION_COL)[TARGET_COL].diff()
@@ -360,12 +376,6 @@ def save_scaler(scaler: MinMaxScaler, filepath: str | Path) -> None:
 
 def load_scaler(filepath: str | Path) -> MinMaxScaler:
     """Memuat objek scaler dari file.
-
-    Args:
-        filepath: Path ke file scaler yang tersimpan.
-
-    Returns:
-        Objek MinMaxScaler yang sudah di-fit.
     """
     filepath = Path(filepath)
     if not filepath.exists():
@@ -690,7 +700,7 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
     feature_scaler, target_scaler = fit_global_scalers(splits["X_train"], splits["y_train"])
     scaled_splits = apply_global_scaling(splits, feature_scaler, target_scaler)
     save_scaler(feature_scaler, FEATURE_SCALER_PATH)
-    save_scaler(target_scaler, SCALER_PATH)
+    save_scaler(target_scaler, TARGET_SCALER_PATH)
     save_splits(scaled_splits, SPLITS_DIR)
 
     logger.info("=== Pipeline Selesai ===")
