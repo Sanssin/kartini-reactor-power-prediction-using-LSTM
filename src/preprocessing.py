@@ -14,7 +14,7 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.preprocessing import MinMaxScaler
+from sklearn.preprocessing import MinMaxScaler, StandardScaler
 
 from runtime_env import (
     BASE_DIR,
@@ -44,6 +44,7 @@ FEATURE_COLS = [
 TARGET_COL  = "power_np1000_kw"
 SESSION_COL = "session_id"
 TIME_COL    = "timestamp"
+POWER_MIN_KW = 5.0  # Threshold daya minimum operasional (kW)
 
 # Batas fisika Reaktor Kartini (TRIGA Mark II)
 # PHYSICAL_MAX_KW  = kapasitas desain reaktor, bukan batas operasional
@@ -110,6 +111,35 @@ def load_merged_data(filepath: str | Path) -> pd.DataFrame:
         df = df.dropna(subset=[TIME_COL]).reset_index(drop=True)
 
     logger.info("Data dimuat: %s baris, %s sesi unik.", len(df), df[SESSION_COL].nunique())
+    return df
+
+
+def filter_operational_power(
+    df: pd.DataFrame,
+    min_power_kw: float = POWER_MIN_KW,
+) -> pd.DataFrame:
+    """Memfilter baris daya di bawah threshold operasional.
+    Memastikan model hanya dilatih pada kondisi reaktor bertenaga
+    (powered operation). Baris dengan daya < min_power_kw dibuang,
+    termasuk timestep nol-daya saat startup sebelum reaktor bertenaga.
+    Args:
+        df: DataFrame hasil load_merged_data.
+        min_power_kw: Threshold daya minimum dalam kW 
+                      (default: POWER_MIN_KW).
+    Returns:
+        DataFrame hanya berisi baris dengan power >= min_power_kw.
+    """
+    rows_before = len(df)
+    df = df[df[TARGET_COL] >= min_power_kw].reset_index(drop=True)
+    rows_dropped = rows_before - len(df)
+    logger.info(
+        "Filter power minimum %.1f kW: %s baris dibuang, "
+        "%s baris tersisa, %s sesi aktif.",
+        min_power_kw,
+        rows_dropped,
+        len(df),
+        df[SESSION_COL].nunique(),
+    )
     return df
 
 
@@ -277,27 +307,6 @@ def clean_data(df: pd.DataFrame) -> pd.DataFrame:
 # 3. Differencing Per Sesi
 # ---------------------------------------------------------------------------
 
-def apply_differencing(df: pd.DataFrame) -> pd.DataFrame:
-    """Menerapkan first-order differencing pada target variable per sesi.
-
-    Differencing diperlukan karena data power reaktor bersifat non-stasioner
-    (dikonfirmasi oleh uji ADF dan pola slow decay di ACF). Operasi dilakukan
-    PER SESI untuk menghindari artefak dari gap antar sesi yang tidak kontinu.
-
-    Hasilnya adalah kolom baru 'power_diff' yang merepresentasikan perubahan
-    daya (Δdaya) antar timestep, bukan nilai daya absolut.
-    """
-    df = df.sort_values([SESSION_COL, TIME_COL]).copy()
-    df["power_diff"] = df.groupby(SESSION_COL)[TARGET_COL].diff()
-
-    rows_before = len(df)
-    df = df.dropna(subset=["power_diff"]).reset_index(drop=True)
-    rows_dropped = rows_before - len(df)
-
-    logger.info("Differencing selesai: %s baris dibuang (baris pertama tiap sesi).", rows_dropped)
-    return df
-
-
 def inverse_differencing(
     last_known_value: float,
     diff_predictions: np.ndarray
@@ -331,9 +340,9 @@ def inverse_differencing(
 
 def normalize_session(
     data: np.ndarray,
-    scaler: MinMaxScaler | None = None,
-) -> tuple[np.ndarray, MinMaxScaler]:
-    """Menormalisasi data satu sesi ke rentang [0, 1] menggunakan MinMaxScaler.
+    scaler: MinMaxScaler | StandardScaler | None = None,
+) -> tuple[np.ndarray, MinMaxScaler | StandardScaler]:
+    """Menormalisasi data satu sesi ke rentang standar menggunakan Scaler.
 
     Normalisasi dilakukan per sesi untuk menangani perbedaan skala antar sesi.
     Saat training: fit scaler pada data sesi tersebut lalu transform.
@@ -341,8 +350,8 @@ def normalize_session(
 
     Args:
         data: Array 2D shape (n_timesteps, n_features) untuk satu sesi.
-              Kolom urutan: FEATURE_COLS + ['power_diff'] atau TARGET_COL.
-        scaler: MinMaxScaler yang sudah di-fit. None jika training (fit baru).
+              Kolom urutan: FEATURE_COLS + ['power_np1000_kw'] atau TARGET_COL.
+        scaler: Scaler yang sudah di-fit. None jika training (fit baru).
 
     Returns:
         Tuple (data_normalized, scaler) di mana scaler sudah di-fit.
@@ -361,11 +370,11 @@ def normalize_session(
     return data_normalized, scaler
 
 
-def save_scaler(scaler: MinMaxScaler, filepath: str | Path) -> None:
+def save_scaler(scaler: MinMaxScaler | StandardScaler, filepath: str | Path) -> None:
     """Menyimpan objek scaler ke file untuk dipakai ulang saat inferensi.
 
     Args:
-        scaler: Objek MinMaxScaler yang sudah di-fit pada data training.
+        scaler: Objek Scaler yang sudah di-fit pada data training.
         filepath: Path tujuan penyimpanan (disarankan: data/processed/scaler.pkl).
     """
     filepath = Path(filepath)
@@ -374,7 +383,7 @@ def save_scaler(scaler: MinMaxScaler, filepath: str | Path) -> None:
     logger.info("Scaler tersimpan: %s", filepath)
 
 
-def load_scaler(filepath: str | Path) -> MinMaxScaler:
+def load_scaler(filepath: str | Path) -> MinMaxScaler | StandardScaler:
     """Memuat objek scaler dari file.
     """
     filepath = Path(filepath)
@@ -402,7 +411,7 @@ def create_sequences_for_session(
     terhadap perubahan daya pada timestep yang sama.
 
     Args:
-        data: Array 2D shape (n_timesteps, 4). Kolom: [rod1, rod2, rod3, power_diff].
+        data: Array 2D shape (n_timesteps, 4). Kolom: [rod1, rod2, rod3, power_np1000_kw].
         seq_len: Jumlah timestep per input sequence.
 
     Returns:
@@ -426,19 +435,10 @@ def create_sequences_for_session(
     X, y = [], []
     # Loop hingga n_timesteps - seq_len agar data[index + seq_len] (waktu t) tersedia
     for index in range(n_timesteps - seq_len):
-        # 1. Ambil histori power_diff (t-seq_len s/d t-1)
-        power_hist = data[index : index + seq_len, -1:]
-        
-        # 2. Ambil posisi batang kendali saat ini (t-seq_len+1 s/d t)
-        #    Kita geser maju 1 langkah dibanding power_hist
-        rods_current = data[index + 1 : index + seq_len + 1, :3]
-        
-        # 3. Gabungkan menjadi satu sequence [rods, power_diff]
-        #    Urutan kolom: rod1, rod2, rod3, power_diff (sesuai fit scaler)
-        combined_seq = np.hstack([rods_current, power_hist])
-        
-        X.append(combined_seq)
-        y.append(data[index + seq_len, -1])
+        sequence = data[index : index + seq_len, :]
+        target   = data[index + seq_len, -1]
+        X.append(sequence)
+        y.append(target)
 
     return np.asarray(X), np.asarray(y)
 
@@ -453,8 +453,8 @@ def create_all_sequences(
     untuk mencegah window melintasi batas antar sesi yang tidak kontinu.
 
     Args:
-        df: DataFrame hasil apply_differencing(), berisi kolom power_diff
-            dan FEATURE_COLS dalam skala asli.
+        df: DataFrame hasil filter_operational_power() and clean_data(),
+        berisi kolom power_np1000_kw dalam skala asli (kW).
         seq_len: Jumlah timestep per sequence.
 
     Returns:
@@ -464,7 +464,7 @@ def create_all_sequences(
     """
     all_X: list[np.ndarray] = []
     all_y: list[np.ndarray] = []
-    input_cols = FEATURE_COLS + ["power_diff"]
+    input_cols = FEATURE_COLS + [TARGET_COL]
 
     for session_id, group in df.groupby(SESSION_COL):
         session_data = group[input_cols].to_numpy(dtype=float)
@@ -547,11 +547,11 @@ def fit_global_scalers(
     X_train: np.ndarray,
     y_train: np.ndarray,
     n_feature_cols: int = len(FEATURE_COLS),
-) -> tuple[MinMaxScaler, MinMaxScaler]:
+) -> tuple[MinMaxScaler, StandardScaler]:
     """Fit scaler global untuk fitur input dan target berbasis data training.
 
     Data validasi/test tidak boleh ikut proses fit untuk mencegah data leakage.
-    Fitur input (batang kendali) dan target (power_diff) dipisah agar scaling
+    Fitur input (batang kendali) dan target (power_np1000_kw) dipisah agar scaling
     target dapat dipakai ulang secara langsung untuk inverse transform evaluasi.
 
     Args:
@@ -575,11 +575,11 @@ def fit_global_scalers(
     feature_scaler = MinMaxScaler()
     feature_scaler.fit(X_train[:, :, :n_feature_cols].reshape(-1, n_feature_cols))
 
-    target_scaler = MinMaxScaler()
+    target_scaler = StandardScaler()
     target_scaler.fit(y_train.reshape(-1, 1))
 
     logger.info(
-        "Global scaler di-fit dari data train: feature_cols=%s, target_col=power_diff",
+        "Global scaler di-fit dari data train: feature_cols=%s, target_col=power_np1000_kw",
         n_feature_cols,
     )
     return feature_scaler, target_scaler
@@ -588,20 +588,20 @@ def fit_global_scalers(
 def apply_global_scaling(
     splits: dict[str, np.ndarray],
     feature_scaler: MinMaxScaler,
-    target_scaler: MinMaxScaler,
+    target_scaler: StandardScaler,
     n_feature_cols: int = len(FEATURE_COLS),
 ) -> dict[str, np.ndarray]:
     """Menerapkan scaling global ke semua split (train/val/test).
 
     Strategi scaling:
     - Kolom fitur input (batang kendali) diskalakan dengan feature_scaler.
-    - Kolom target historis di X (power_diff, kolom terakhir) diskalakan dengan target_scaler.
+    - Kolom target historis di X (power_np1000_kw, kolom terakhir) diskalakan dengan target_scaler.
     - y diskalakan dengan target_scaler.
 
     Args:
         splits: Dict hasil split_data().
         feature_scaler: Scaler global untuk fitur input non-target.
-        target_scaler: Scaler global untuk target power_diff.
+        target_scaler: Scaler global untuk target power_np1000_kw.
         n_feature_cols: Jumlah kolom fitur non-target.
 
     Returns:
@@ -677,7 +677,7 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
     """Menjalankan seluruh pipeline preprocessing dari merged data hingga splits tersimpan.
 
     Urutan pipeline:
-        load → inspect → clean → differencing → create_sequences → split
+        load → filter_power → inspect → clean → create_sequences → split
         → fit scaler global(train only) → scaling split → save scaler → save split
 
     Args:
@@ -692,9 +692,9 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
     ensure_directories()
 
     df = load_merged_data(merged_filepath)
+    df = filter_operational_power(df)
     inspect_data(df)
     df = clean_data(df)
-    df = apply_differencing(df)
     X, y = create_all_sequences(df, seq_len=SEQUENCE_LENGTH)
     splits = split_data(X, y)
     feature_scaler, target_scaler = fit_global_scalers(splits["X_train"], splits["y_train"])

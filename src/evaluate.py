@@ -14,7 +14,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import tensorflow as tf
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.preprocessing import MinMaxScaler
+from sklearn.preprocessing import MinMaxScaler, StandardScaler
 
 from preprocessing import load_scaler, load_splits
 from runtime_env import (
@@ -49,11 +49,11 @@ def compute_metrics(
     Semua input harus sudah dalam satuan asli (kW), bukan nilai yang dinormalisasi.
 
     Args:
-        y_true: Array nilai perubahan daya aktual dalam kW.
-        y_pred: Array nilai perubahan daya prediksi dalam kW.
+        y_true: Array nilai daya reaktor (kW) aktual dalam kW.
+        y_pred: Array nilai daya reaktor (kW) prediksi dalam kW.
 
     Returns:
-        Dict berisi nilai RMSE, MAE, MAPE, R², dan MDA.
+        Dict berisi nilai RMSE, MAE, MAPE, dan R².
     """
     y_true = np.asarray(y_true, dtype=float).reshape(-1)
     y_pred = np.asarray(y_pred, dtype=float).reshape(-1)
@@ -65,20 +65,14 @@ def compute_metrics(
     denominator = np.where(np.abs(y_true) < 1e-8, np.nan, np.abs(y_true))
     mape = float(np.nanmean(np.abs((y_true - y_pred) / denominator)) * 100)
     r2 = float(r2_score(y_true, y_pred))
-    
-    # Mean Directional Accuracy (MDA)
-    sign_true = np.sign(y_true)
-    sign_pred = np.sign(y_pred)
-    mda = float(np.mean(sign_true == sign_pred) * 100)
 
-    metrics = {"rmse": rmse, "mae": mae, "mape": mape, "r2": r2, "mda": mda}
+    metrics = {"rmse": rmse, "mae": mae, "mape": mape, "r2": r2}
     logger.info(
-        "Metrik evaluasi | RMSE: %.6f | MAE: %.6f | MAPE: %.6f%% | R2: %.6f | MDA: %.2f%%",
+        "Metrik evaluasi | RMSE: %.6f | MAE: %.6f | MAPE: %.6f%% | R2: %.6f",
         rmse,
         mae,
         mape,
         r2,
-        mda,
     )
     return metrics
 
@@ -104,19 +98,19 @@ def save_metrics(metrics: dict[str, float], output_path: str | Path) -> None:
 def predict_on_test(
     model: tf.keras.Model,
     X_test: np.ndarray,
-    scaler: MinMaxScaler,
+    scaler: MinMaxScaler | StandardScaler,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Menjalankan prediksi model pada data test dan melakukan inverse transform.
 
     Args:
         model: Model LSTM yang sudah dilatih.
         X_test: Array input test, shape (n_samples, seq_len, n_features).
-        scaler: Objek MinMaxScaler yang di-fit pada data training.
+        scaler: Objek Scaler yang di-fit pada data training.
 
     Returns:
         Tuple (y_pred_kw, y_pred_normalized):
             y_pred_kw: Prediksi dalam satuan kW (setelah inverse transform).
-            y_pred_normalized: Prediksi dalam skala [0, 1].
+            y_pred_normalized: Prediksi dalam skala ternormalisasi.
     """
     y_pred_normalized = model.predict(X_test, verbose=0).reshape(-1)
     y_pred_kw = scaler.inverse_transform(y_pred_normalized.reshape(-1, 1)).reshape(-1)
@@ -131,9 +125,9 @@ def plot_predictions(
     y_true_kw: np.ndarray,
     y_pred_kw: np.ndarray,
     output_path: str | Path,
-    title: str = "Prediksi vs Aktual — Perubahan Daya (∆kW)",
+    title: str = "Prediksi vs Aktual — Daya Reaktor Kartini",
 ) -> None:
-    """Membuat plot perbandingan nilai perubahan daya aktual vs prediksi model.
+    """Membuat plot perbandingan nilai daya reaktor (kW) aktual vs prediksi model.
 
     Args:
         y_true_kw: Array nilai aktual dalam kW.
@@ -146,23 +140,19 @@ def plot_predictions(
 
     rmse = float(np.sqrt(mean_squared_error(y_true_kw, y_pred_kw)))
     mae = float(mean_absolute_error(y_true_kw, y_pred_kw))
-    
-    sign_true = np.sign(y_true_kw)
-    sign_pred = np.sign(y_pred_kw)
-    mda = float(np.mean(sign_true == sign_pred) * 100)
 
     plt.figure(figsize=(12, 5))
     plt.plot(y_true_kw, label="Aktual", color="royalblue", linewidth=1.2)
     plt.plot(y_pred_kw, label="Prediksi", color="orangered", linewidth=1.2, alpha=0.9)
     plt.title(title)
     plt.xlabel("Timestep")
-    plt.ylabel("Perubahan Daya (∆kW)")
+    plt.ylabel("Daya (kW)")
     plt.grid(True, alpha=0.3)
     plt.legend()
     plt.text(
         0.01,
         0.95,
-        f"RMSE: {rmse:.3f} | MAE: {mae:.3f} | MDA: {mda:.1f}%",
+        f"RMSE: {rmse:.3f} | MAE: {mae:.3f}",
         transform=plt.gca().transAxes,
         verticalalignment="top",
         bbox={"facecolor": "white", "alpha": 0.8, "edgecolor": "gray"},
@@ -197,8 +187,8 @@ def plot_scatter(
     plt.figure(figsize=(6, 6))
     plt.scatter(y_true_kw, y_pred_kw, s=8, alpha=0.35, color="teal")
     plt.plot([min_val, max_val], [min_val, max_val], linestyle="--", color="black", linewidth=1.2)
-    plt.xlabel("Aktual (∆kW)")
-    plt.ylabel("Prediksi (∆kW)")
+    plt.xlabel("Aktual (kW)")
+    plt.ylabel("Daya (kW)")
     plt.title(f"Scatter Aktual vs Prediksi (R²={r2:.4f})")
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
@@ -218,8 +208,8 @@ def plot_residuals(
     pada kondisi operasi tertentu (misal: daya tinggi vs rendah).
 
     Args:
-        y_true_kw: Array nilai perubahan daya aktual dalam kW.
-        y_pred_kw: Array nilai perubahan daya prediksi dalam kW.
+        y_true_kw: Array nilai daya reaktor (kW) aktual dalam kW.
+        y_pred_kw: Array nilai daya reaktor (kW) prediksi dalam kW.
         output_path: Path file gambar tujuan (misal: results/plot_residual.png).
     """
     output_file = Path(output_path)
@@ -234,8 +224,8 @@ def plot_residuals(
     plt.fill_between(timesteps, residuals, 0.0, where=(residuals >= 0).tolist(), color="green", alpha=0.2)
     plt.fill_between(timesteps, residuals, 0.0, where=(residuals < 0).tolist(), color="red", alpha=0.2)
     plt.xlabel("Timestep")
-    plt.ylabel("Residual (∆kW)")
-    plt.title("Residual Perubahan Daya Sepanjang Waktu")
+    plt.ylabel("Daya (kW)")
+    plt.title("Residual Daya Reaktor (kW) Sepanjang Waktu")
     plt.grid(True, alpha=0.3)
     plt.legend()
     plt.tight_layout()
