@@ -1,0 +1,147 @@
+============================================================
+  RINGKASAN EKSPLORASI DATA — REAKTOR KARTINI
+  Notebook: 01_explorasi_data.ipynb
+  Dibuat   : 2026-05-08 10:22:02
+============================================================
+
+────────────────────────────────────────────────────────────
+  1. METADATA DATASET
+────────────────────────────────────────────────────────────
+
+  File sumber    : /home/puket/kartini-reactor-power-prediction-using-LSTM/data/processed/merged_kartini.csv
+  Total baris    : 786,859
+  Total sesi     : 320
+  Rentang waktu  : 2022-01-03 13:27:03.859000 → 2026-05-05 12:31:17.574000
+  Fitur input    : safety_rod_pct, compensation_rod_pct, regulator_rod_pct
+  Target         : power_np1000_kw
+
+────────────────────────────────────────────────────────────
+  2. KARAKTERISTIK SESI OPERASI
+────────────────────────────────────────────────────────────
+
+  Total sesi              : 320
+  Durasi rata-rata        : 96.86 menit
+  Durasi min / max        : 5.3 / 524.0 menit
+  Baris rata-rata/sesi    : 2458.9
+  Gap rata-rata antar sesi: 4.89 hari
+  Gap terpanjang          : 49.78 hari
+  Daya maksimum tertinggi : 110.256 kW
+
+────────────────────────────────────────────────────────────
+  3. DUPLIKAT
+────────────────────────────────────────────────────────────
+
+  Duplikat exact            : 0
+  Duplikat session+timestamp: 0
+  Pasangan konfliktual      : 0
+  Status                    : bersih
+
+────────────────────────────────────────────────────────────
+  4. INTERVAL SAMPLING
+────────────────────────────────────────────────────────────
+
+  Mean   : 2.3645 detik
+  Median : 1.721 detik
+  Std    : 78.5301 detik
+  Min    : 1.628 detik
+  Max    : 18510.891 detik
+  Gap internal sesi (>10s): 731 kejadian
+
+────────────────────────────────────────────────────────────
+  5. MISSING VALUES
+────────────────────────────────────────────────────────────
+
+  ✅ safety_rod_pct                           0 baris  (0.0%)
+  ✅ compensation_rod_pct                     0 baris  (0.0%)
+  ✅ regulator_rod_pct                        0 baris  (0.0%)
+  ✅ power_np1000_kw                          0 baris  (0.0%)
+
+  Ada missing values: Tidak
+
+────────────────────────────────────────────────────────────
+  6. STATISTIK TARGET — DAYA REAKTOR
+────────────────────────────────────────────────────────────
+
+  Min / Max / Mean / Std  : 0.0 / 110.256 / 71.2517 / 40.8902 kW
+  Median                  : 98.616 kW
+  Nilai negatif (error)   : 0
+  Nilai > 250 kW (error)  : 0
+  Daya = 0 (shutdown)     : 138,383  (17.59%)
+  Daya > 0 (beroperasi)   : 648,476
+
+────────────────────────────────────────────────────────────
+  7. DISTRIBUSI Δdaya (TARGET VARIABLE LSTM)
+────────────────────────────────────────────────────────────
+
+  Mean / Std / Median  : 0.025736 / 0.913905 / 0.0 kW
+  Min / Max            : -101.448 / 99.0 kW
+  P1 / P99             : -1.032 / 2.088 kW
+  Δdaya = 0 (stabil)   : 183,551  (74.1%)
+  Frekuensi perubahan:
+    |Δdaya| > 0.1 kW  : 380,608  (48.3902%)
+    |Δdaya| > 0.5 kW  : 89,502  (11.3792%)
+    |Δdaya| > 1.0 kW  : 25,256  (3.211%)
+    |Δdaya| > 5.0 kW  : 2,339  (0.2974%)
+    |Δdaya| > 10.0 kW : 191  (0.0243%)
+
+────────────────────────────────────────────────────────────
+  8. OUTLIER
+────────────────────────────────────────────────────────────
+
+  Batang kendali (batas fisika 0–100%):
+    safety_rod_pct                 <0%: 0  >100%: 0
+    compensation_rod_pct           <0%: 0  >100%: 0
+    regulator_rod_pct              <0%: 0  >100%: 0
+  Target negatif (error fisika): 0
+  Target > 250 kW (error)   : 0
+  IQR batas: [89.688, 106.584] kW
+  Outlier statistik: 152162  (23.4646%)
+
+────────────────────────────────────────────────────────────
+  9. STASIONARITAS (ADF)
+────────────────────────────────────────────────────────────
+
+  Sesi diuji   : 5
+  Stasioner    : 3 / 5
+  ✅ 2024_09_05                p=0.0
+  ⚠️ 2024_11_22                p=0.779763
+  ⚠️ 2023_05_05                p=0.096139
+  ✅ 2022_05_31                p=1.7e-05
+  ✅ 2022_02_22                p=0.01851
+
+────────────────────────────────────────────────────────────
+  10. CROSS-CORRELATION (LAG ANALISIS)
+────────────────────────────────────────────────────────────
+
+  Sesi digunakan : 2026_04_23
+  Max lag dicek  : ±120 detik
+  safety_rod_pct                 best_lag =    0 detik  (xcorr=0.0)
+  compensation_rod_pct           best_lag =    0 detik  (xcorr=0.077691)
+  regulator_rod_pct              best_lag =    0 detik  (xcorr=0.450306)
+
+  ★ Lag terpanjang bermakna    : 0 detik
+  ★ Rekomendasi SEQUENCE_LENGTH: ≥ 0 timestep
+
+────────────────────────────────────────────────────────────
+  11. POLA ZERO-POWER AWAL/AKHIR SESI
+────────────────────────────────────────────────────────────
+
+  Prefix (startup)  — mean: 292.86  median: 155.5  max: 2372 baris
+  Suffix (shutdown) — mean: 63.9  median: 0.0  max: 2121 baris
+  Sesi ada zero di TENGAH: 71
+  Rekomendasi potong prefix: 155 baris
+  Rekomendasi potong suffix: 0 baris
+
+────────────────────────────────────────────────────────────
+  12. FILTER SESI (KELAYAKAN LSTM)
+────────────────────────────────────────────────────────────
+
+  SEQUENCE_LENGTH kandidat : 0
+  N_STEPS kandidat         : 10
+  Minimum baris dibutuhkan : 10
+  Sesi layak training      : 316 / 320  (98.75%)
+  Sesi gugur               : 4
+
+============================================================
+  END OF REPORT
+============================================================
