@@ -117,21 +117,21 @@ def prepare_input_sequence(
     """Mempersiapkan sequence input mentah menjadi format yang siap diprediksi.
 
     Input sequence berisi snapshot waktu yang sejajar: setiap baris
-    adalah [rod1, rod2, rod3, power_np1000_kw] pada timestep yang sama.
+    adalah [comp_rod, reg_rod, power_np1000_kw] pada timestep yang sama.
 
     Args:
-        raw_sequence: Array/list sequence historis shape (seq_len, 4).
-                      Kolom: [rod1, rod2, rod3, power_np1000_kw]
+        raw_sequence: Array/list sequence historis shape (seq_len, 3).
+                      Kolom: [comp_rod, reg_rod, power_np1000_kw]
         scaler: Objek Scaler target (power_np1000_kw) hasil training.
         seq_len: Panjang sequence yang diharapkan model.
         feature_scaler: Scaler untuk fitur non-target.
 
     Returns:
-        Array dengan shape (1, seq_len, 4) siap untuk model.predict().
+        Array with shape (1, seq_len, 3) ready for model.predict().
     """
     sequence = np.asarray(raw_sequence, dtype=float)
-    if sequence.ndim != 2 or sequence.shape[1] != 4:
-        raise ValueError("raw_sequence harus 2D dengan 4 kolom [rod1, rod2, rod3, power_np1000_kw].")
+    if sequence.ndim != 2 or sequence.shape[1] != 3:
+        raise ValueError("raw_sequence harus 2D dengan 3 kolom [comp_rod, reg_rod, power_np1000_kw].")
 
     if sequence.shape[0] != seq_len:
         raise ValueError(f"Panjang raw_sequence harus {seq_len}, diterima {sequence.shape[0]}.")
@@ -140,12 +140,12 @@ def prepare_input_sequence(
     if feature_scaler is None:
         raise ValueError("feature_scaler wajib disediakan untuk sequence multivariate.")
     
-    # Scale rods
-    scaled_sequence[:, :3] = feature_scaler.transform(scaled_sequence[:, :3])
-    # Scale power_np1000_kw
-    scaled_sequence[:, 3] = scaler.transform(scaled_sequence[:, 3].reshape(-1, 1)).reshape(-1)
+    # Scale rods (compensation_rod_pct, regulator_rod_pct)
+    scaled_sequence[:, :2] = feature_scaler.transform(scaled_sequence[:, :2])
+    # Scale power_np1000_kw (kolom terakhir, indeks 2)
+    scaled_sequence[:, 2] = scaler.transform(scaled_sequence[:, 2].reshape(-1, 1)).reshape(-1)
 
-    return scaled_sequence.reshape(1, seq_len, 4)
+    return scaled_sequence.reshape(1, seq_len, 3)
 
 
 # ---------------------------------------------------------------------------
@@ -183,8 +183,9 @@ def predict_multi_step(
 
     Args:
         model: Model LSTM terlatih.
-        initial_sequence: Sequence awal shape (seq_len, 4).
-        rod_scenario: Array posisi rod masa depan shape (n_steps, 3).
+        initial_sequence: Sequence awal shape (seq_len, 3).
+        rod_scenario: Array posisi rod masa depan shape (n_steps, 2).
+                      Kolom: [compensation_rod_pct, regulator_rod_pct].
         scaler: Scaler target.
         feature_scaler: Scaler fitur.
 

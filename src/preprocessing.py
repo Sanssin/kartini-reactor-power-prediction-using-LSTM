@@ -37,7 +37,6 @@ FEATURE_SCALER_PATH = PROCESSED_DIR / "feature_scaler.pkl"
 
 # Kolom fitur dan target (hasil merge script)
 FEATURE_COLS = [
-    "safety_rod_pct",
     "compensation_rod_pct",
     "regulator_rod_pct",
 ]
@@ -411,12 +410,12 @@ def create_sequences_for_session(
     terhadap perubahan daya pada timestep yang sama.
 
     Args:
-        data: Array 2D shape (n_timesteps, 4). Kolom: [rod1, rod2, rod3, power_np1000_kw].
+        data: Array 2D shape (n_timesteps, 3). Kolom: [comp_rod, reg_rod, power_np1000_kw].
         seq_len: Jumlah timestep per input sequence.
 
     Returns:
         Tuple (X, y):
-            X shape: (n_samples, seq_len, 4)
+            X shape: (n_samples, seq_len, 3)
             y shape: (n_samples,)
     """
     n_timesteps = len(data)

@@ -229,7 +229,7 @@ if __name__ == "__main__":
     # TODO: Sesuaikan input_shape setelah sequence_length dan jumlah fitur
     #       dari data aktual diketahui.
     SEQUENCE_LENGTH = 60
-    N_FEATURES      = 1       # ubah jika multivariate
+    N_FEATURES      = 3       # [compensation_rod_pct, regulator_rod_pct, power_np1000_kw]
 
     model = build_lstm_model(input_shape=(SEQUENCE_LENGTH, N_FEATURES))
     print(model.summary())
