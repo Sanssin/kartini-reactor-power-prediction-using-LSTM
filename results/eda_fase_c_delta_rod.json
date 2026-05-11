@@ -1,0 +1,14 @@
+{
+  "DELTA_ROD_NOISE_THRESHOLD": 0,
+  "n_timestep_komp_bergerak": 88856,
+  "n_timestep_peng_bergerak": 104470,
+  "n_timestep_keduanya": 49828,
+  "n_timestep_diam": 353059,
+  "mutual_exclusivity_ok": false,
+  "feature_cols_baru": [
+    "compensation_rod_pct",
+    "regulator_rod_pct",
+    "delta_rod_komp",
+    "delta_rod_peng"
+  ]
+}
