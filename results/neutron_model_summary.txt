@@ -2,7 +2,7 @@ Model: "lstm_layernorm_regression"
 ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┓
 ┃ Layer (type)                    ┃ Output Shape           ┃       Param # ┃
 ┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━┩
-│ lstm (LSTM)                     │ (None, 60, 64)         │        17,664 │
+│ lstm (LSTM)                     │ (None, 60, 64)         │        17,408 │
 ├─────────────────────────────────┼────────────────────────┼───────────────┤
 │ layer_normalization             │ (None, 60, 64)         │           128 │
 │ (LayerNormalization)            │                        │               │
@@ -18,8 +18,8 @@ Model: "lstm_layernorm_regression"
 ├─────────────────────────────────┼────────────────────────┼───────────────┤
 │ power_output (Dense)            │ (None, 1)              │            33 │
 └─────────────────────────────────┴────────────────────────┴───────────────┘
- Total params: 90,921 (355.17 KB)
- Trainable params: 30,305 (118.38 KB)
+ Total params: 90,153 (352.17 KB)
+ Trainable params: 30,049 (117.38 KB)
  Non-trainable params: 0 (0.00 B)
- Optimizer params: 60,616 (236.79 KB)
+ Optimizer params: 60,104 (234.79 KB)
 
