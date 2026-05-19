@@ -5,7 +5,13 @@ import plotly.graph_objects as go
 import tensorflow as tf
 import joblib
 import time
+import sys
 from pathlib import Path
+
+# Tambahkan folder 'src' ke path agar modul bisa diimport
+src_path = str(Path(__file__).parent / "src")
+if src_path not in sys.path:
+    sys.path.append(src_path)
 
 # ==============================================================================
 # KONFIGURASI HALAMAN
@@ -20,17 +26,29 @@ st.set_page_config(
 # KONSTANTA
 # ==============================================================================
 MODEL_PATH = "models/neutron_best.keras"
-FEATURE_SCALER_PATH = "data/processed/feature_scaler.pkl"
+ROD_SCALER_PATH = "data/processed/rod_scaler.pkl"
+DELTA_SCALER_PATH = "data/processed/delta_scaler.pkl"
+TEMP_SCALER_PATH = "data/processed/temp_scaler.pkl"
 TARGET_SCALER_PATH = "data/processed/target_scaler.pkl"
 
-WINDOW_SIZE = 60
-MAX_HISTORY_DISPLAY = 200
+from preprocessing import SEQUENCE_LENGTH as WINDOW_SIZE
+MAX_HISTORY_DISPLAY = 300
 POWER_WARNING_THRESHOLD = 100.0
 POWER_ANOMALY_THRESHOLD = 150.0
 
+# Statistik performa model terbaru
 MODEL_RMSE = 0.518
 MODEL_MAE = 0.308
 MODEL_R2 = 0.9996
+
+from preprocessing import (
+    IDX_ROD_COLS, 
+    IDX_DELTA_COLS, 
+    IDX_TEMP_COL,
+    DELTA_CLIP_BOUND
+)
+from predict import load_model as load_neutron_model
+from predict import load_inference_scalers, apply_power_guard
 
 
 # ==============================================================================
@@ -49,98 +67,87 @@ class FixedDense(tf.keras.layers.Dense):
 @st.cache_resource
 def load_resources():
     try:
-        for file_path in [MODEL_PATH, FEATURE_SCALER_PATH, TARGET_SCALER_PATH]:
-            if not Path(file_path).exists():
-                raise FileNotFoundError(f"File tidak ditemukan: {file_path}")
-
-        model = tf.keras.models.load_model(
-            MODEL_PATH,
-            custom_objects={"Dense": FixedDense},
-            compile=False,
-        )
-        feature_scaler = joblib.load(FEATURE_SCALER_PATH)
-        target_scaler = joblib.load(TARGET_SCALER_PATH)
-
-        return model, feature_scaler, target_scaler
+        # Gunakan loader standar dari src/predict.py
+        model = load_neutron_model(MODEL_PATH)
+        scalers = load_inference_scalers()
+        return model, scalers
     except Exception as e:
         st.error(f"Gagal memuat resources: {e}")
-        return None, None, None
+        return None, None
 
 
 # ==============================================================================
 # FUNGSI PREDIKSI
 # ==============================================================================
-def scale_input_row(feature_scaler, target_scaler, rod_komp, rod_peng, power_kw):
-    rods_raw = np.array([[float(rod_komp), float(rod_peng)]])
-    rods_scaled = feature_scaler.transform(rods_raw)
-
-    power_raw = np.array([[float(power_kw)]])
-    power_scaled = target_scaler.transform(power_raw)
-
-    return np.array(
-        [
-            rods_scaled[0, 0],
-            rods_scaled[0, 1],
-            power_scaled[0, 0],
-        ],
-        dtype=float,
-    )
-
+def prepare_row(scalers, rod_komp, rod_peng, delta_komp, delta_peng, temp_c, power_kw):
+    """Membuat satu baris data mentah (6 kolom)."""
+    return np.array([
+        float(rod_komp), 
+        float(rod_peng), 
+        float(delta_komp), 
+        float(delta_peng), 
+        float(temp_c), 
+        float(power_kw)
+    ])
 
 def predict_one_step(
     model,
-    feature_scaler,
-    target_scaler,
-    input_buffer_scaled,
+    scalers,
+    input_buffer,
     rod_komp,
     rod_peng,
+    temp_c
 ):
-    pred_scaled = model.predict(
-        input_buffer_scaled[np.newaxis, :, :],
-        verbose=0,
-    )
+    # 1. Hitung Delta (selisih dari baris terakhir di buffer)
+    last_row = input_buffer[-1]
+    delta_komp = np.clip(rod_komp - last_row[0], -DELTA_CLIP_BOUND, DELTA_CLIP_BOUND)
+    delta_peng = np.clip(rod_peng - last_row[1], -DELTA_CLIP_BOUND, DELTA_CLIP_BOUND)
+    
+    # 2. Siapkan baris fitur masa depan (t) untuk digabungkan dengan histori
+    # Namun model kita menggunakan (X(t-seq...t-1), Y(t)). 
+    # Di arsitektur baru, baris terakhir buffer adalah [rods(t), deltas(t), temp(t), power(t-1)]
+    # dan targetnya adalah power(t).
+    
+    # Scale buffer menggunakan logic src/predict.py
+    from predict import prepare_input_sequence
+    X_scaled = prepare_input_sequence(input_buffer, scalers, WINDOW_SIZE)
+    
+    # 3. Prediksi
+    power_pred_kw = model.predict(X_scaled, verbose=0)[0, 0]
+    
+    # Inverse scaling target
+    power_pred_kw = scalers["target"].inverse_transform([[power_pred_kw]])[0, 0]
+    power_pred_kw = apply_power_guard(power_pred_kw)
 
-    power_pred_kw = target_scaler.inverse_transform(pred_scaled)[0, 0]
+    # 4. Update Buffer untuk langkah berikutnya
+    # Baris baru: [rod_komp(t), rod_peng(t), delta_komp(t), delta_peng(t), temp(t), power_pred(t)]
+    new_row = prepare_row(scalers, rod_komp, rod_peng, delta_komp, delta_peng, temp_c, power_pred_kw)
+    new_buffer = np.roll(input_buffer, -1, axis=0)
+    new_buffer[-1] = new_row
 
-    if not np.isfinite(power_pred_kw):
-        power_pred_kw = 0.0
-
-    power_pred_kw = np.clip(float(power_pred_kw), 0.0, 200.0)
-
-    new_row_scaled = scale_input_row(
-        feature_scaler,
-        target_scaler,
-        rod_komp,
-        rod_peng,
-        power_pred_kw,
-    )
-
-    new_buffer_scaled = np.roll(input_buffer_scaled, -1, axis=0)
-    new_buffer_scaled[-1] = new_row_scaled
-
-    return float(power_pred_kw), new_buffer_scaled
+    return float(power_pred_kw), new_buffer
 
 
 def predict_forward(
     model,
-    feature_scaler,
-    target_scaler,
-    input_buffer_scaled,
+    scalers,
+    input_buffer,
     rod_komp,
     rod_peng,
+    temp_c,
     n_steps,
 ):
     predictions = []
-    current_buffer = input_buffer_scaled.copy()
+    current_buffer = input_buffer.copy()
 
     for _ in range(n_steps):
         pred, current_buffer = predict_one_step(
             model,
-            feature_scaler,
-            target_scaler,
+            scalers,
             current_buffer,
             rod_komp,
             rod_peng,
+            temp_c
         )
         predictions.append(pred)
 
@@ -181,20 +188,24 @@ with st.sidebar:
     st.info("⚠ Hanya satu batang yang digerakkan pada satu waktu")
     st.text("Rod Safety: 100% (Terkunci)")
 
-    rod_komp = st.slider(
-        "Rod Kompensasi",
+    rod_komp = st.number_input(
+        "Rod Kompensasi (%)",
         min_value=0.0,
         max_value=100.0,
-        value=50.0,
-        step=0.5,
+        value=0.0,
+        step=0.1,
+        format="%.2f",
+        help="Batas: 0.0 - 100.0%"
     )
 
-    rod_peng = st.slider(
-        "Rod Pengatur",
+    rod_peng = st.number_input(
+        "Rod Pengatur (%)",
         min_value=0.0,
         max_value=100.0,
-        value=50.0,
-        step=0.5,
+        value=0.0,
+        step=0.1,
+        format="%.2f",
+        help="Batas: 0.0 - 100.0%"
     )
 
     st.divider()
@@ -205,7 +216,7 @@ with st.sidebar:
         "Daya Awal (kW)",
         min_value=0.0,
         max_value=150.0,
-        value=50.0,
+        value=0.0,
         step=1.0,
     )
 
@@ -244,30 +255,48 @@ if "tick" not in st.session_state:
 # ==============================================================================
 # LOAD RESOURCES
 # ==============================================================================
-model, feature_scaler, target_scaler = load_resources()
+model, scalers = load_resources()
 
 if model is None:
     st.stop()
 
 
 # ==============================================================================
-# INISIALISASI BUFFER
+# INISIALISASI SESSION STATE
 # ==============================================================================
-if st.session_state["input_buffer"] is None:
-    init_buffer_scaled = np.zeros((WINDOW_SIZE, 3), dtype=float)
+if "tick" not in st.session_state:
+    st.session_state["tick"] = 0
+    st.session_state["power_history"] = []
+    st.session_state["rod_komp_history"] = []
+    st.session_state["rod_peng_history"] = []
+    st.session_state["input_buffer"] = None
 
-    row_scaled = scale_input_row(
-        feature_scaler,
-        target_scaler,
+
+# ==============================================================================
+# INISIALISASI BUFFER (RAW)
+# ==============================================================================
+# Gunakan nilai default suhu (35.0 C) jika tidak ada input spesifik
+FIXED_TEMP = 35.0
+
+if st.session_state["input_buffer"] is None:
+    # Buffer sekarang menyimpan data mentah (raw) 6 kolom
+    init_buffer = np.zeros((WINDOW_SIZE, 6), dtype=float)
+
+    # Inisialisasi dengan baris awal
+    row_init = prepare_row(
+        scalers,
         rod_komp,
         rod_peng,
+        0.0, # delta_komp
+        0.0, # delta_peng
+        FIXED_TEMP,
         initial_power,
     )
 
     for i in range(WINDOW_SIZE):
-        init_buffer_scaled[i] = row_scaled
+        init_buffer[i] = row_init
 
-    st.session_state["input_buffer"] = init_buffer_scaled
+    st.session_state["input_buffer"] = init_buffer
     st.session_state["power_history"] = [float(initial_power)]
     st.session_state["rod_komp_history"] = [float(rod_komp)]
     st.session_state["rod_peng_history"] = [float(rod_peng)]
@@ -279,11 +308,11 @@ if st.session_state["input_buffer"] is None:
 if st.session_state["is_running"]:
     power_t1, new_buffer = predict_one_step(
         model,
-        feature_scaler,
-        target_scaler,
+        scalers,
         st.session_state["input_buffer"],
         rod_komp,
         rod_peng,
+        FIXED_TEMP
     )
 
     st.session_state["tick"] += 1
@@ -304,11 +333,11 @@ if st.session_state["is_running"]:
 # ==============================================================================
 forward_preds = predict_forward(
     model,
-    feature_scaler,
-    target_scaler,
+    scalers,
     st.session_state["input_buffer"],
     rod_komp,
     rod_peng,
+    FIXED_TEMP,
     n_forward_steps,
 )
 

@@ -76,6 +76,16 @@ FEATURE_COLS = [
     "fuel_temp_c",
 ]
 
+RAW_LOAD_COLS = [
+    "safety_rod_pct",
+    "compensation_rod_pct",
+    "regulator_rod_pct",
+    "fuel_temp_c",
+    "power_np1000_kw",
+    "session_id",
+    "timestamp",
+]
+
 # Konstanta indeks kolom untuk scaling
 IDX_ROD_COLS   = [0, 1]   # comp_rod, reg_rod
 IDX_DELTA_COLS = [2, 3]   # delta_comp_rod, delta_reg_rod
@@ -106,7 +116,7 @@ def load_merged_data(filepath: str | Path) -> pd.DataFrame:
     if not filepath.exists():
         raise FileNotFoundError(f"File tidak ditemukan: {filepath}")
 
-    required_cols = [SESSION_COL, TIME_COL, *FEATURE_COLS, TARGET_COL]
+    required_cols = RAW_LOAD_COLS
     df = pd.read_csv(filepath, parse_dates=[TIME_COL])
 
     missing_cols = [col for col in required_cols if col not in df.columns]
@@ -170,7 +180,10 @@ def inspect_data(df: pd.DataFrame) -> None:
         logger.info("Tidak ada missing values.")
 
     logger.info("Dtypes:\n%s", df.dtypes.to_string())
-    logger.info("Statistik deskriptif:\n%s", df[FEATURE_COLS + [TARGET_COL]].describe().to_string())
+    
+    # Gunakan fitur numerik yang tersedia saat load untuk statistik
+    load_features = [c for c in RAW_LOAD_COLS if c not in [SESSION_COL, TIME_COL]]
+    logger.info("Statistik deskriptif:\n%s", df[load_features].describe().to_string())
 
     below_min = int((df[TARGET_COL] < PHYSICAL_MIN_KW).sum())
     above_physical_max = int((df[TARGET_COL] > PHYSICAL_MAX_KW).sum())
@@ -226,8 +239,8 @@ def _process_sub_session(df: pd.DataFrame, session_id: str, sub_idx: int) -> pd.
         return None
 
     # A. Resampling & Interpolasi Linear
-    # Hanya resample kolom numerik (fitur & target)
-    cols_to_resample = FEATURE_COLS + [TARGET_COL]
+    # Hanya resample kolom numerik (fitur & target) yang tersedia saat load
+    cols_to_resample = [c for c in RAW_LOAD_COLS if c not in [SESSION_COL, TIME_COL]]
     df_resampled = df.set_index(TIME_COL)[cols_to_resample].resample(RESAMPLE_FREQ).mean()
     df_resampled[cols_to_resample] = df_resampled[cols_to_resample].interpolate(method="linear")
     df = df_resampled.dropna().reset_index()
@@ -711,6 +724,7 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
     
     # Tambahkan fitur delta rod
     df = compute_delta_features(df)
+    logger.info("Fitur delta rod berhasil ditambahkan. Kolom sekarang: %s", df.columns.tolist())
     # TODO: pastikan fuel_temp_c sudah tersedia dari merge_dataset.py
     
     X, y = create_all_sequences(df, seq_len=SEQUENCE_LENGTH)
