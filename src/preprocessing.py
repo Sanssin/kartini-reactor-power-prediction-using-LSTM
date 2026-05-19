@@ -35,11 +35,6 @@ from runtime_env import (
 TARGET_SCALER_PATH = PROCESSED_DIR / "target_scaler.pkl"
 FEATURE_SCALER_PATH = PROCESSED_DIR / "feature_scaler.pkl"
 
-# Kolom fitur dan target (hasil merge script)
-FEATURE_COLS = [
-    "compensation_rod_pct",
-    "regulator_rod_pct",
-]
 TARGET_COL  = "power_np1000_kw"
 SESSION_COL = "session_id"
 TIME_COL    = "timestamp"
@@ -59,17 +54,33 @@ OPERATIONAL_MAX = 100    # batas operasi administratif saat ini
 # Fase B (notebook 01_explorasi_data.ipynb, setelah resampling ke 2s).
 # Jangan gunakan hasil cross-correlation data mentah karena interval
 # sampling tidak seragam (std ~77 detik) sehingga lag=0 tidak valid.
-SEQUENCE_LENGTH     = 60    # TODO: perbarui dari hasil ACF/PACF EDA Fase B
+SEQUENCE_LENGTH     = 150    # sebelumnya 60 (berdasarkan ACF/PACF EDA)
 RESAMPLE_FREQ       = "2s"  # Interval resampling 2 detik
 GAP_THRESHOLD       = pd.Timedelta(minutes=30)  # Pecah sesi jika gap > 30 menit
 ZERO_POWER_CONTEXT  = 10    # Baris zero-power yang disisakan di awal (sebelum daya naik)
                             # dan di akhir (setelah daya turun) setiap sub-sesi.
                             # Nilai 10 × 2s = 20 detik konteks, cukup untuk mencakup
                             # jeda ~30 detik antara gerakan rod pertama dan respons daya.
-MIN_SESSION_ROWS    = 63    # Sesi dengan baris < ini dibuang (min requirement for seq_len=10)
+MIN_SESSION_ROWS    = 155    # sebelumnya 63 (harus > SEQUENCE_LENGTH + buffer)
+DELTA_CLIP_BOUND    = 1.0    # batas maksimum laju perubahan rod (pct/2s)
 TEST_SIZE           = 0.2   # proporsi sesi untuk test
 VAL_SIZE            = 0.1   # proporsi sesi untuk validasi
 RANDOM_SEED         = 42
+
+# Kolom fitur dan target (hasil merge script)
+FEATURE_COLS = [
+    "compensation_rod_pct",
+    "regulator_rod_pct",
+    "delta_comp_rod",
+    "delta_reg_rod",
+    "fuel_temp_c",
+]
+
+# Konstanta indeks kolom untuk scaling
+IDX_ROD_COLS   = [0, 1]   # comp_rod, reg_rod
+IDX_DELTA_COLS = [2, 3]   # delta_comp_rod, delta_reg_rod
+IDX_TEMP_COL   = [4]      # fuel_temp_c
+# target (power_np1000_kw) selalu kolom terakhir (indeks -1)
 
 # File metadata hasil EDA
 ELIGIBLE_SESSIONS_PATH = BASE_DIR / "notebooks" / "results" / "eda_eligible_sessions.csv"
@@ -395,6 +406,29 @@ def load_scaler(filepath: str | Path) -> MinMaxScaler | StandardScaler:
 # 5. Pembuatan Sequences Per Sesi (Sliding Window)
 # ---------------------------------------------------------------------------
 
+def compute_delta_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Menghitung fitur delta rod (laju perubahan) per sesi.
+    Delta dihitung sebagai selisih 1 langkah (2 detik pada sampling 2s).
+    Nilai di-clip ke [-DELTA_CLIP_BOUND, DELTA_CLIP_BOUND] sebelum scaling.
+    Baris pertama setiap sesi akan bernilai 0 (tidak ada riwayat sebelumnya).
+    """
+    df = df.copy()
+    df["delta_comp_rod"] = (
+        df.groupby(SESSION_COL)["compensation_rod_pct"]
+        .diff(periods=1)
+        .fillna(0)
+        .clip(-DELTA_CLIP_BOUND, DELTA_CLIP_BOUND)
+    )
+    df["delta_reg_rod"] = (
+        df.groupby(SESSION_COL)["regulator_rod_pct"]
+        .diff(periods=1)
+        .fillna(0)
+        .clip(-DELTA_CLIP_BOUND, DELTA_CLIP_BOUND)
+    )
+    return df
+
+
 def create_sequences_for_session(
     data: np.ndarray,
     seq_len: int = SEQUENCE_LENGTH,
@@ -545,97 +579,82 @@ def split_data(
 def fit_global_scalers(
     X_train: np.ndarray,
     y_train: np.ndarray,
-    n_feature_cols: int = len(FEATURE_COLS),
-) -> tuple[MinMaxScaler, StandardScaler]:
-    """Fit scaler global untuk fitur input dan target berbasis data training.
-
-    Data validasi/test tidak boleh ikut proses fit untuk mencegah data leakage.
-    Fitur input (batang kendali) dan target (power_np1000_kw) dipisah agar scaling
-    target dapat dipakai ulang secara langsung untuk inverse transform evaluasi.
-
-    Args:
-        X_train: Array input training, shape (n_samples, seq_len, n_features).
-        y_train: Array target training, shape (n_samples,).
-        n_feature_cols: Jumlah kolom fitur non-target di X (default: len(FEATURE_COLS)).
-
-    Returns:
-        Tuple (feature_scaler, target_scaler).
+) -> dict:
     """
-    if X_train.ndim != 3:
-        raise ValueError("X_train harus 3D dengan shape (n_samples, seq_len, n_features)")
-
-    expected_features = n_feature_cols + 1
-    n_features = X_train.shape[-1]
-    if n_features != expected_features:
-        raise ValueError(
-            f"Jumlah fitur X_train tidak sesuai: expected={expected_features}, actual={n_features}"
-        )
-
-    feature_scaler = MinMaxScaler()
-    feature_scaler.fit(X_train[:, :, :n_feature_cols].reshape(-1, n_feature_cols))
-
+    Fit scaler terpisah untuk setiap kelompok fitur.
+    Kolom dalam X_train (urutan wajib sesuai FEATURE_COLS + target):
+      [0]   comp_rod_pct      → rod_scaler (MinMaxScaler, fit dari data)
+      [1]   reg_rod_pct       → rod_scaler (MinMaxScaler, fit dari data)
+      [2]   delta_comp_rod    → delta_scaler (MinMaxScaler, bounds eksplisit [-1,1])
+      [3]   delta_reg_rod     → delta_scaler (MinMaxScaler, bounds eksplisit [-1,1])
+      [4]   fuel_temp_c       → temp_scaler (StandardScaler, fit dari data)
+      [-1]  power_np1000_kw   → target_scaler (StandardScaler, fit dari y_train)
+    """
+    n_samples = X_train.shape[0] * X_train.shape[1]
+    
+    # Rod scaler: MinMaxScaler fit dari data aktual
+    rod_data = X_train[:, :, IDX_ROD_COLS].reshape(n_samples, len(IDX_ROD_COLS))
+    rod_scaler = MinMaxScaler()
+    rod_scaler.fit(rod_data)
+    
+    # Delta scaler: MinMaxScaler dengan bounds EKSPLISIT [-1, 1]
+    # Tidak di-fit dari data agar tidak bergantung pada distribusi (63% zero)
+    delta_scaler = MinMaxScaler(feature_range=(-1, 1))
+    delta_scaler.fit(np.array([[-DELTA_CLIP_BOUND, -DELTA_CLIP_BOUND],
+                                [ DELTA_CLIP_BOUND,  DELTA_CLIP_BOUND]]))
+    
+    # Temperature scaler: StandardScaler fit dari data
+    temp_data = X_train[:, :, IDX_TEMP_COL].reshape(n_samples, len(IDX_TEMP_COL))
+    temp_scaler = StandardScaler()
+    temp_scaler.fit(temp_data)
+    
+    # Target scaler: StandardScaler fit dari y_train (tidak berubah)
     target_scaler = StandardScaler()
     target_scaler.fit(y_train.reshape(-1, 1))
-
-    logger.info(
-        "Global scaler di-fit dari data train: feature_cols=%s, target_col=power_np1000_kw",
-        n_feature_cols,
-    )
-    return feature_scaler, target_scaler
+    
+    logger.info("Semua scaler berhasil di-fit dari data training.")
+    return {
+        "rod": rod_scaler,
+        "delta": delta_scaler,
+        "temp": temp_scaler,
+        "target": target_scaler,
+    }
 
 
 def apply_global_scaling(
     splits: dict[str, np.ndarray],
-    feature_scaler: MinMaxScaler,
-    target_scaler: StandardScaler,
-    n_feature_cols: int = len(FEATURE_COLS),
+    scalers: dict,
 ) -> dict[str, np.ndarray]:
-    """Menerapkan scaling global ke semua split (train/val/test).
-
-    Strategi scaling:
-    - Kolom fitur input (batang kendali) diskalakan dengan feature_scaler.
-    - Kolom target historis di X (power_np1000_kw, kolom terakhir) diskalakan dengan target_scaler.
-    - y diskalakan dengan target_scaler.
-
-    Args:
-        splits: Dict hasil split_data().
-        feature_scaler: Scaler global untuk fitur input non-target.
-        target_scaler: Scaler global untuk target power_np1000_kw.
-        n_feature_cols: Jumlah kolom fitur non-target.
-
-    Returns:
-        Dict split baru yang sudah diskalakan.
     """
-    scaled_splits: dict[str, np.ndarray] = {}
-    required_X = ["X_train", "X_val", "X_test"]
-    required_y = ["y_train", "y_val", "y_test"]
-
-    for key in required_X + required_y:
-        if key not in splits:
-            raise ValueError(f"Key split wajib tidak ditemukan: {key}")
-
-    for key in required_X:
-        X_array = np.asarray(splits[key], dtype=float).copy()
-        if X_array.ndim != 3:
-            raise ValueError(f"{key} harus 3D dengan shape (n_samples, seq_len, n_features)")
-
-        n_features = X_array.shape[-1]
-        expected_features = n_feature_cols + 1
-        if n_features != expected_features:
-            raise ValueError(
-                f"{key} memiliki jumlah fitur tidak valid: expected={expected_features}, actual={n_features}"
-            )
-
-        X_2d = X_array.reshape(-1, n_features)
-        X_2d[:, :n_feature_cols] = feature_scaler.transform(X_2d[:, :n_feature_cols])
-        X_2d[:, -1] = target_scaler.transform(X_2d[:, -1].reshape(-1, 1)).reshape(-1)
-        scaled_splits[key] = X_2d.reshape(X_array.shape)
-
-    for key in required_y:
-        y_array = np.asarray(splits[key], dtype=float).reshape(-1, 1)
-        scaled_splits[key] = target_scaler.transform(y_array).reshape(-1)
-
-    logger.info("Scaling global diterapkan ke seluruh split (X dan y).")
+    Menerapkan scaling kolom-spesifik ke semua split (train/val/test).
+    Urutan kolom dalam X harus sesuai dengan FEATURE_COLS + [TARGET_COL].
+    """
+    rod_scaler    = scalers["rod"]
+    delta_scaler  = scalers["delta"]
+    temp_scaler   = scalers["temp"]
+    target_scaler = scalers["target"]
+    
+    scaled_splits = {}
+    required_X = [k for k in splits if k.startswith("X_")]
+    required_y = [k for k in splits if k.startswith("y_")]
+    
+    for x_key in required_X:
+        X_array = splits[x_key].copy()
+        n, t, f = X_array.shape
+        X_2d = X_array.reshape(n * t, f)
+        
+        X_2d[:, IDX_ROD_COLS]   = rod_scaler.transform(X_2d[:, IDX_ROD_COLS])
+        X_2d[:, IDX_DELTA_COLS] = delta_scaler.transform(X_2d[:, IDX_DELTA_COLS])
+        X_2d[:, IDX_TEMP_COL]   = temp_scaler.transform(X_2d[:, IDX_TEMP_COL])
+        X_2d[:, -1]              = target_scaler.transform(
+                                       X_2d[:, -1].reshape(-1, 1)).reshape(-1)
+        
+        scaled_splits[x_key] = X_2d.reshape(n, t, f)
+        
+    for y_key in required_y:
+        scaled_splits[y_key] = target_scaler.transform(
+            splits[y_key].reshape(-1, 1)).reshape(-1)
+            
     return scaled_splits
 
 
@@ -676,16 +695,11 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
     """Menjalankan seluruh pipeline preprocessing dari merged data hingga splits tersimpan.
 
     Urutan pipeline:
-        load → filter_power → inspect → clean → create_sequences → split
-        → fit scaler global(train only) → scaling split → save scaler → save split
+        load → filter_power → inspect → clean → compute_delta → create_sequences → split
+        → fit scaler global(train only) → scaling split → save scalers → save split
 
     Args:
         merged_filepath: Path ke merged_kartini.csv di data/processed/.
-
-    Notes:
-        Scaling dilakukan secara global berbasis data train untuk mencegah
-        data leakage dan memastikan evaluasi/prediksi dapat di-inverse ke kW
-        secara konsisten.
     """
     logger.info("=== Memulai Pipeline Preprocessing ===")
     ensure_directories()
@@ -694,12 +708,26 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
     df = filter_operational_power(df)
     inspect_data(df)
     df = clean_data(df)
+    
+    # Tambahkan fitur delta rod
+    df = compute_delta_features(df)
+    # TODO: pastikan fuel_temp_c sudah tersedia dari merge_dataset.py
+    
     X, y = create_all_sequences(df, seq_len=SEQUENCE_LENGTH)
     splits = split_data(X, y)
-    feature_scaler, target_scaler = fit_global_scalers(splits["X_train"], splits["y_train"])
-    scaled_splits = apply_global_scaling(splits, feature_scaler, target_scaler)
-    save_scaler(feature_scaler, FEATURE_SCALER_PATH)
-    save_scaler(target_scaler, TARGET_SCALER_PATH)
+    
+    # Fit dan terapkan scaling
+    scalers = fit_global_scalers(splits["X_train"], splits["y_train"])
+    scaled_splits = apply_global_scaling(splits, scalers)
+    
+    # Simpan semua scaler terpisah
+    joblib.dump(scalers["rod"],    PROCESSED_DIR / "rod_scaler.pkl")
+    joblib.dump(scalers["delta"],  PROCESSED_DIR / "delta_scaler.pkl")
+    joblib.dump(scalers["temp"],   PROCESSED_DIR / "temp_scaler.pkl")
+    joblib.dump(scalers["target"], PROCESSED_DIR / "target_scaler.pkl")
+    logger.info("Keempat scaler (rod, delta, temp, target) berhasil disimpan.")
+    
+    # Simpan hasil split
     save_splits(scaled_splits, SPLITS_DIR)
 
     logger.info("=== Pipeline Selesai ===")

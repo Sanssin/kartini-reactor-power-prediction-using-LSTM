@@ -16,7 +16,7 @@ import numpy as np
 import tensorflow as tf
 
 from model import build_lstm_model_with_layernorm, count_parameters, save_model_summary
-from preprocessing import load_splits
+from preprocessing import load_splits, load_scaler, TARGET_SCALER_PATH
 from runtime_env import (
     BASE_DIR,
     DATA_DIR,
@@ -46,7 +46,7 @@ tf.random.set_seed(SEED)
 MODELS_DIR  = MODEL_DIR
 RESULTS_DIR = RESULT_DIR
 
-EPOCHS          = 80
+EPOCHS          = 10
 BATCH_SIZE      = 64
 PATIENCE        = 15    # untuk EarlyStopping
 
@@ -99,6 +99,25 @@ def get_callbacks(model_checkpoint_path: str | Path) -> list[tf.keras.callbacks.
 # 2. Training
 # ---------------------------------------------------------------------------
 
+def compute_sample_weights(y_train_unscaled: np.ndarray) -> np.ndarray:
+    """
+    Menghitung sample weight berdasarkan distribusi power region.
+    Sampel yang jarang (transisi, mid-range) diberi bobot lebih tinggi.
+    Rasio weight berdasarkan hasil EDA (inverse frequency, di-cap 4:1).
+    Region:
+      transisi    (0-40 kW)   : weight 1.80
+      mid_range   (40-80 kW)  : weight 2.34
+      steady_state (80-100 kW): weight 1.00
+      above_100   (>100 kW)   : weight 1.48
+    """
+    weights = np.ones(len(y_train_unscaled))
+    weights[y_train_unscaled <= 40]                              = 1.80
+    weights[(y_train_unscaled > 40) & (y_train_unscaled <= 80)] = 2.34
+    weights[(y_train_unscaled > 80) & (y_train_unscaled <= 100)]= 1.00
+    weights[y_train_unscaled > 100]                             = 1.48
+    return weights
+
+
 def train_model(
     model: tf.keras.Model,
     X_train: np.ndarray,
@@ -108,6 +127,7 @@ def train_model(
     epochs: int = EPOCHS,
     batch_size: int = BATCH_SIZE,
     model_name: str = "neutron",
+    sample_weight: np.ndarray | None = None,
 ) -> tf.keras.callbacks.History:
     """Menjalankan proses training model LSTM.
 
@@ -120,6 +140,7 @@ def train_model(
         epochs: Jumlah epoch maksimum training.
         batch_size: Jumlah sampel per batch.
         model_name: Nama untuk file checkpoint (tanpa ekstensi).
+        sample_weight: Bobot tiap sampel untuk fungsi loss.
 
     Returns:
         Objek History berisi riwayat loss dan metrik selama training.
@@ -135,6 +156,7 @@ def train_model(
         epochs=epochs,
         batch_size=batch_size,
         callbacks=callbacks,
+        sample_weight=sample_weight,
         verbose=1,
     )
 
@@ -227,6 +249,11 @@ def run_training_pipeline(model_name: str = "neutron") -> None:
     X_val, y_val = splits["X_val"], splits["y_val"]
     input_shape = (X_train.shape[1], X_train.shape[2])
 
+    # Hitung sample weights dari y_train sebelum scaling
+    target_scaler = load_scaler(TARGET_SCALER_PATH)
+    y_train_unscaled = target_scaler.inverse_transform(y_train.reshape(-1, 1)).reshape(-1)
+    sample_weights = compute_sample_weights(y_train_unscaled)
+
     model = build_lstm_model_with_layernorm(input_shape=input_shape)
     param_info = count_parameters(model)
     logger.info(
@@ -245,6 +272,7 @@ def run_training_pipeline(model_name: str = "neutron") -> None:
         epochs=EPOCHS,
         batch_size=BATCH_SIZE,
         model_name=model_name,
+        sample_weight=sample_weights,
     )
 
     history_path = RESULTS_DIR / f"{model_name}_training_history.json"

@@ -1,0 +1,20 @@
+[
+    {
+        "Sampling": "2s",
+        "Lag cutoff": 150,
+        "Durasi konteks": 300,
+        "SEQUENCE_LENGTH": 150
+    },
+    {
+        "Sampling": "5s",
+        "Lag cutoff": 150,
+        "Durasi konteks": 750,
+        "SEQUENCE_LENGTH": 150
+    },
+    {
+        "Sampling": "10s",
+        "Lag cutoff": 150,
+        "Durasi konteks": 1500,
+        "SEQUENCE_LENGTH": 150
+    }
+]

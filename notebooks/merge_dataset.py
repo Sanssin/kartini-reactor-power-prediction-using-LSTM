@@ -111,7 +111,7 @@ FEATURE_COLS = [
 TARGET_COL = "power_np1000_kw"
 
 # Kolom yang disimpan ke output
-OUTPUT_COLS = ["session_id", "timestamp"] + FEATURE_COLS + [TARGET_COL]
+OUTPUT_COLS = ["session_id", "timestamp"] + FEATURE_COLS + ["fuel_temp_c", TARGET_COL]
 
 
 # ============================================================
@@ -305,6 +305,9 @@ print(merged[TARGET_COL].describe().round(3))
 
 print(f"\nStatistik posisi batang kendali:")
 print(merged[FEATURE_COLS].describe().round(2))
+
+print(f"\nStatistik suhu bahan bakar:")
+print(merged["fuel_temp_c"].describe().round(2))
 
 print(f"\nCek anomali daya ({TARGET_COL} > 125 kW):")
 anomali = merged[merged[TARGET_COL] > 125]

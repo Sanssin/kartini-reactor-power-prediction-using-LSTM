@@ -29,10 +29,10 @@ logger = logging.getLogger(__name__)
 # Konfigurasi default (dapat di-override saat memanggil fungsi)
 # ---------------------------------------------------------------------------
 
-DEFAULT_LSTM_UNITS    = [64, 32]   # jumlah unit per layer LSTM
-DEFAULT_DROPOUT_RATE  = 0.2
+DEFAULT_LSTM_UNITS    = [128, 64]   # jumlah unit per layer LSTM
+DEFAULT_DROPOUT_RATE  = 0.1
 DEFAULT_LEARNING_RATE = 1e-3
-DEFAULT_LOSS          = "huber"    # Huber loss lebih robust terhadap outlier/lonjakan
+DEFAULT_LOSS          = "mse"       # MSE loss untuk akurasi lebih tajam
 DEFAULT_L2_REG        = 1e-4       # Regularisasi untuk mencegah overfitting
 
 
