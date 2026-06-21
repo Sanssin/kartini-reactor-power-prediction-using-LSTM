@@ -474,8 +474,8 @@ def create_sequences_for_session(
             seq_len,
         )
         n_features = data.shape[1] if data.ndim == 2 else 0
-        empty_X = np.empty((0, seq_len, n_features), dtype=float)
-        empty_y = np.empty((0,), dtype=float)
+        empty_X = np.empty((0, seq_len, n_features), dtype=np.float32)
+        empty_y = np.empty((0,), dtype=np.float32)
         return empty_X, empty_y
 
     X, y = [], []
@@ -513,7 +513,7 @@ def create_all_sequences(
     input_cols = FEATURE_COLS + [TARGET_COL]
 
     for session_id, group in df.groupby(SESSION_COL):
-        session_data = group[input_cols].to_numpy(dtype=float)
+        session_data = group[input_cols].to_numpy(dtype=np.float32)
         X_session, y_session = create_sequences_for_session(session_data, seq_len)
         if len(X_session) == 0 or len(y_session) == 0:
             logger.info("Sesi %s dilewati karena tidak cukup panjang.", session_id)
@@ -526,6 +526,8 @@ def create_all_sequences(
 
     X_all = np.concatenate(all_X, axis=0)
     y_all = np.concatenate(all_y, axis=0)
+    del all_X, all_y
+    import gc; gc.collect()
 
     logger.info("Total sequence dibuat: X=%s, y=%s", X_all.shape, y_all.shape)
     return X_all, y_all
