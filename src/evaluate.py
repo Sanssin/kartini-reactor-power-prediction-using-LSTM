@@ -247,7 +247,7 @@ def run_evaluation_pipeline(model_path: str | Path, model_name: str = "neutron")
     ensure_directories()
     enable_gpu_memory_growth()
     verify_setup()
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    RESULT_DIR.mkdir(parents=True, exist_ok=True)
 
     model = tf.keras.models.load_model(model_file)
     splits = load_splits(SPLITS_DIR)
