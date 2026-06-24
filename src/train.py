@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import tensorflow as tf
 
-from model import build_lstm_model_with_layernorm, count_parameters, save_model_summary
+from model import build_lstm_model, count_parameters, save_model_summary
 from preprocessing import load_splits, load_scaler, TARGET_SCALER_PATH
 from runtime_env import (
     BASE_DIR,
@@ -43,10 +43,7 @@ tf.random.set_seed(SEED)
 # Konfigurasi
 # ---------------------------------------------------------------------------
 
-MODELS_DIR  = MODEL_DIR
-RESULTS_DIR = RESULT_DIR
-
-EPOCHS          = 60
+EPOCHS          = 15
 BATCH_SIZE      = 64
 PATIENCE        = 15    # untuk EarlyStopping
 
@@ -100,21 +97,54 @@ def get_callbacks(model_checkpoint_path: str | Path) -> list[tf.keras.callbacks.
 # ---------------------------------------------------------------------------
 
 def compute_sample_weights(y_train_unscaled: np.ndarray) -> np.ndarray:
-    """
-    Menghitung sample weight berdasarkan distribusi power region.
-    Sampel yang jarang (transisi, mid-range) diberi bobot lebih tinggi.
-    Rasio weight berdasarkan hasil EDA (inverse frequency, di-cap 4:1).
+    """Menghitung sample weight berdasarkan distribusi power region.
+
+    Bobot didesain untuk mengkompensasi CORRELATED IMBALANCE:
+    data pada rod-tinggi + daya-tinggi jauh lebih banyak daripada
+    data pada rod-rendah + daya-rendah (terlihat dari EDA Bagian D).
+
+    Bobot dihitung secara OTOMATIS berdasarkan inverse frequency aktual
+    data training, lalu di-clip pada rasio maksimum WEIGHT_CAP:1.
+
     Region:
-      transisi    (0-40 kW)   : weight 1.80
-      mid_range   (40-80 kW)  : weight 2.34
-      steady_state (80-100 kW): weight 1.00
-      above_100   (>100 kW)   : weight 1.48
+      shutdown    ( 0– 5 kW)  : sangat jarang → bobot sangat tinggi
+      transisi    ( 5–40 kW)  : jarang        → bobot tinggi
+      mid_range   (40–80 kW)  : sedang        → bobot sedang
+      steady_state (80–100 kW): dominan       → bobot 1.0 (referensi)
+      above_100   (>100 kW)   : jarang        → bobot sedang
     """
-    weights = np.ones(len(y_train_unscaled))
-    weights[y_train_unscaled <= 40]                              = 1.80
-    weights[(y_train_unscaled > 40) & (y_train_unscaled <= 80)] = 2.34
-    weights[(y_train_unscaled > 80) & (y_train_unscaled <= 100)]= 1.00
-    weights[y_train_unscaled > 100]                             = 1.48
+    WEIGHT_CAP = 10.0   # rasio bobot maksimum agar tidak terlalu ekstrem
+
+    n_total = len(y_train_unscaled)
+    regions = [
+        ("shutdown    ( 0– 5 kW)",  y_train_unscaled <=  5),
+        ("transisi    ( 5–40 kW)",  (y_train_unscaled >  5) & (y_train_unscaled <= 40)),
+        ("mid_range   (40–80 kW)",  (y_train_unscaled > 40) & (y_train_unscaled <= 80)),
+        ("steady_state(80–100 kW)", (y_train_unscaled > 80) & (y_train_unscaled <= 100)),
+        ("above_100   (>100 kW)",   y_train_unscaled > 100),
+    ]
+
+    # Hitung frekuensi setiap region
+    counts = {label: mask.sum() for label, mask in regions}
+    ref_count = counts["steady_state(80–100 kW)"]
+    if ref_count == 0:
+        ref_count = max(counts.values())
+
+    # Inverse frequency weight, dinormalisasi ke steady_state = 1.0
+    weights = np.ones(n_total, dtype=float)
+    logger.info("Sample weights per power region:")
+    logger.info("  %-28s %8s  %8s  %8s", "Region", "Count", "Freq%", "Weight")
+    for label, mask in regions:
+        count = counts[label]
+        if count == 0:
+            logger.info("  %-28s %8d  %7.2f%%  %8s", label, 0, 0.0, "(skip)")
+            continue
+        raw_weight = ref_count / count
+        clipped_weight = float(min(raw_weight, WEIGHT_CAP))
+        weights[mask] = clipped_weight
+        freq_pct = count / n_total * 100
+        logger.info("  %-28s %8d  %7.2f%%  %8.2f", label, count, freq_pct, clipped_weight)
+
     return weights
 
 
@@ -145,8 +175,8 @@ def train_model(
     Returns:
         Objek History berisi riwayat loss dan metrik selama training.
     """
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    checkpoint_path = MODELS_DIR / f"{model_name}_best.keras"
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = MODEL_DIR / f"{model_name}_best.keras"
     callbacks = get_callbacks(checkpoint_path)
 
     history = model.fit(
@@ -242,7 +272,7 @@ def run_training_pipeline(model_name: str = "neutron") -> None:
     enable_gpu_memory_growth()
     enable_mixed_precision()
     verify_setup()
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    RESULT_DIR.mkdir(parents=True, exist_ok=True)
 
     splits = load_splits(SPLITS_DIR)
     X_train, y_train = splits["X_train"], splits["y_train"]
@@ -254,7 +284,7 @@ def run_training_pipeline(model_name: str = "neutron") -> None:
     y_train_unscaled = target_scaler.inverse_transform(y_train.reshape(-1, 1)).reshape(-1)
     sample_weights = compute_sample_weights(y_train_unscaled)
 
-    model = build_lstm_model_with_layernorm(input_shape=input_shape)
+    model = build_lstm_model(input_shape=input_shape)
     param_info = count_parameters(model)
     logger.info(
         "Parameter model: trainable=%s, non_trainable=%s, total=%s",
@@ -275,14 +305,14 @@ def run_training_pipeline(model_name: str = "neutron") -> None:
         sample_weight=sample_weights,
     )
 
-    history_path = RESULTS_DIR / f"{model_name}_training_history.json"
-    plot_path = RESULTS_DIR / f"{model_name}_loss_curve.png"
-    summary_path = RESULTS_DIR / f"{model_name}_model_summary.txt"
+    history_path = RESULT_DIR / f"{model_name}_training_history.json"
+    plot_path = RESULT_DIR / f"{model_name}_loss_curve.png"
+    summary_path = RESULT_DIR / f"{model_name}_model_summary.txt"
     save_training_history(history, history_path)
     plot_training_history(history, plot_path)
     save_model_summary(model, summary_path)
 
-    logger.info("Model terbaik tersedia di: %s", MODELS_DIR / f"{model_name}_best.keras")
+    logger.info("Model terbaik tersedia di: %s", MODEL_DIR / f"{model_name}_best.keras")
     logger.info("=== Pipeline training selesai ===")
 
 

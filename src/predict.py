@@ -14,21 +14,10 @@ import tensorflow as tf
 from sklearn.preprocessing import MinMaxScaler, StandardScaler
 
 from preprocessing import load_scaler, SEQUENCE_LENGTH
-from runtime_env import (
-    BASE_DIR,
-    DATA_DIR,
-    IS_COLAB,
-    MODEL_DIR,
-    PROCESSED_DIR,
-    RESULT_DIR,
-    enable_gpu_memory_growth,
-    ensure_directories,
-    verify_setup,
-)
+from runtime_env import MODEL_DIR, PROCESSED_DIR
 
 logger = logging.getLogger(__name__)
 
-MODELS_DIR    = MODEL_DIR
 PHYSICAL_MIN_KW = 0.0
 PHYSICAL_GUARD_MAX_KW = 250.0
 
@@ -216,6 +205,7 @@ def predict_multi_step(
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    from runtime_env import enable_gpu_memory_growth, ensure_directories, verify_setup
     ensure_directories()
     enable_gpu_memory_growth()
     verify_setup()

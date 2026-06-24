@@ -33,7 +33,6 @@ from runtime_env import (
 # ---------------------------------------------------------------------------
 
 TARGET_SCALER_PATH = PROCESSED_DIR / "target_scaler.pkl"
-FEATURE_SCALER_PATH = PROCESSED_DIR / "feature_scaler.pkl"
 
 TARGET_COL  = "power_np1000_kw"
 SESSION_COL = "session_id"
@@ -358,53 +357,8 @@ def inverse_differencing(
 
 
 # ---------------------------------------------------------------------------
-# 4. Normalisasi Per Sesi
+# 4. Utilitas Scaler
 # ---------------------------------------------------------------------------
-
-def normalize_session(
-    data: np.ndarray,
-    scaler: MinMaxScaler | StandardScaler | None = None,
-) -> tuple[np.ndarray, MinMaxScaler | StandardScaler]:
-    """Menormalisasi data satu sesi ke rentang standar menggunakan Scaler.
-
-    Normalisasi dilakukan per sesi untuk menangani perbedaan skala antar sesi.
-    Saat training: fit scaler pada data sesi tersebut lalu transform.
-    Saat inference: hanya transform menggunakan scaler yang sudah di-fit.
-
-    Args:
-        data: Array 2D shape (n_timesteps, n_features) untuk satu sesi.
-              Kolom urutan: FEATURE_COLS + ['power_np1000_kw'] atau TARGET_COL.
-        scaler: Scaler yang sudah di-fit. None jika training (fit baru).
-
-    Returns:
-        Tuple (data_normalized, scaler) di mana scaler sudah di-fit.
-    """
-    data = np.asarray(data, dtype=float)
-
-    if data.ndim != 2:
-        raise ValueError("data harus berupa array 2D dengan shape (n_timesteps, n_features)")
-
-    if scaler is None:
-        scaler = MinMaxScaler()
-        data_normalized = scaler.fit_transform(data)
-    else:
-        data_normalized = scaler.transform(data)
-
-    return data_normalized, scaler
-
-
-def save_scaler(scaler: MinMaxScaler | StandardScaler, filepath: str | Path) -> None:
-    """Menyimpan objek scaler ke file untuk dipakai ulang saat inferensi.
-
-    Args:
-        scaler: Objek Scaler yang sudah di-fit pada data training.
-        filepath: Path tujuan penyimpanan (disarankan: data/processed/scaler.pkl).
-    """
-    filepath = Path(filepath)
-    filepath.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(scaler, filepath)
-    logger.info("Scaler tersimpan: %s", filepath)
-
 
 def load_scaler(filepath: str | Path) -> MinMaxScaler | StandardScaler:
     """Memuat objek scaler dari file.
@@ -527,7 +481,6 @@ def create_all_sequences(
     X_all = np.concatenate(all_X, axis=0)
     y_all = np.concatenate(all_y, axis=0)
     del all_X, all_y
-    import gc; gc.collect()
 
     logger.info("Total sequence dibuat: X=%s, y=%s", X_all.shape, y_all.shape)
     return X_all, y_all
@@ -720,7 +673,12 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
     ensure_directories()
 
     df = load_merged_data(merged_filepath)
-    df = filter_operational_power(df)
+    # CATATAN ARSITEKTUR: filter_operational_power TIDAK dipanggil di sini.
+    # Data startup (daya rendah 0–5 kW) adalah fase terpenting untuk training
+    # karena menunjukkan kausalitas langsung rod → daya yang paling jelas.
+    # Jika data ini dibuang, model hanya melihat kondisi steady-state ~100 kW
+    # sehingga selalu memprediksi ~100 kW berapapun posisi rod yang diberikan.
+    # Trimming zero-power yang berlebihan sudah ditangani oleh _process_sub_session.
     inspect_data(df)
     df = clean_data(df)
     

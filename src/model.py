@@ -46,79 +46,25 @@ def build_lstm_model(
     dropout_rate: float = DEFAULT_DROPOUT_RATE,
     learning_rate: float = DEFAULT_LEARNING_RATE,
     loss: str = DEFAULT_LOSS,
+    l2_reg: float = DEFAULT_L2_REG,
 ) -> tf.keras.Model:
-    """Membangun dan mengompilasi model LSTM bertumpuk (stacked LSTM).
+    """Membangun dan mengompilasi model LSTM bertumpuk dengan LayerNormalization.
 
-    Arsitektur: Input → [LSTM → Dropout] × N → Dense(1)
+    Arsitektur: Input → [LSTM → LayerNorm → Dropout] × N → Dense(1)
+
+    LayerNormalization lebih stabil untuk RNN/LSTM dibandingkan BatchNormalization
+    karena normalisasi dilakukan per timestep, tidak bergantung pada ukuran batch.
 
     Args:
-        input_shape: Tuple (seq_len, n_features), misal (10, 4)
+        input_shape: Tuple (seq_len, n_features), misal (150, 6).
         lstm_units: List jumlah unit untuk setiap layer LSTM.
         dropout_rate: Proporsi neuron yang di-dropout setelah tiap LSTM layer.
         learning_rate: Learning rate untuk optimizer Adam.
-        loss: Fungsi loss ('huber', 'mse', dll).
+        loss: Fungsi loss ('mse', 'mae', 'huber', dll).
+        l2_reg: Koefisien regularisasi L2 untuk kernel setiap LSTM layer.
 
     Returns:
         Model Keras yang sudah dikompilasi, siap untuk training.
-    """
-    if not lstm_units:
-        raise ValueError("lstm_units tidak boleh kosong.")
-
-    model = tf.keras.Sequential(name="lstm_regression")
-    for index, units in enumerate(lstm_units):
-        if units <= 0:
-            raise ValueError(f"Unit LSTM harus > 0. Diterima: {units}")
-
-        return_sequences = index < len(lstm_units) - 1
-        if index == 0:
-            model.add(
-                tf.keras.layers.LSTM(
-                    units=units,
-                    return_sequences=return_sequences,
-                    input_shape=input_shape,
-                    kernel_regularizer=tf.keras.regularizers.L2(DEFAULT_L2_REG),
-                )
-            )
-        else:
-            model.add(
-                tf.keras.layers.LSTM(
-                    units=units,
-                    return_sequences=return_sequences,
-                    kernel_regularizer=tf.keras.regularizers.L2(DEFAULT_L2_REG),
-                )
-            )
-        model.add(tf.keras.layers.Dropout(dropout_rate))
-
-    model.add(tf.keras.layers.Dense(1, name="power_output"))
-    model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=learning_rate),
-        loss=loss,
-        metrics=["mae"],
-    )
-    logger.info("Model berhasil dibangun (tanpa LayerNormalization).")
-    logger.info("Ringkasan model:\n%s", get_model_summary(model))
-    return model
-
-
-def build_lstm_model_with_layernorm(
-    input_shape: tuple,
-    lstm_units: list[int] = DEFAULT_LSTM_UNITS,
-    dropout_rate: float = DEFAULT_DROPOUT_RATE,
-    learning_rate: float = DEFAULT_LEARNING_RATE,
-) -> tf.keras.Model:
-    """Varian model LSTM dengan LayerNormalization setelah tiap layer LSTM.
-
-    LayerNormalization lebih efektif dan stabil untuk RNN/LSTM dibandingkan
-    BatchNormalization, membantu menstabilkan training pada data runtun waktu.
-
-    Args:
-        input_shape: Tuple (seq_len, n_features).
-        lstm_units: List jumlah unit per layer LSTM.
-        dropout_rate: Proporsi dropout setelah tiap layer.
-        learning_rate: Learning rate untuk Adam optimizer.
-
-    Returns:
-        Model Keras yang sudah dikompilasi.
     """
     if not lstm_units:
         raise ValueError("lstm_units tidak boleh kosong.")
@@ -135,15 +81,15 @@ def build_lstm_model_with_layernorm(
                     units=units,
                     return_sequences=return_sequences,
                     input_shape=input_shape,
-                    kernel_regularizer=tf.keras.regularizers.L2(DEFAULT_L2_REG),
+                    kernel_regularizer=tf.keras.regularizers.L2(l2_reg),
                 )
             )
         else:
             model.add(
                 tf.keras.layers.LSTM(
-                    units=units, 
+                    units=units,
                     return_sequences=return_sequences,
-                    kernel_regularizer=tf.keras.regularizers.L2(DEFAULT_L2_REG),
+                    kernel_regularizer=tf.keras.regularizers.L2(l2_reg),
                 )
             )
         model.add(tf.keras.layers.LayerNormalization())
@@ -152,10 +98,10 @@ def build_lstm_model_with_layernorm(
     model.add(tf.keras.layers.Dense(1, name="power_output"))
     model.compile(
         optimizer=tf.keras.optimizers.Adam(learning_rate=learning_rate),
-        loss=DEFAULT_LOSS,
+        loss=loss,
         metrics=["mae"],
     )
-    logger.info("Model berhasil dibangun (dengan LayerNormalization).")
+    logger.info("Model berhasil dibangun (LayerNorm, L2=%.1e).", l2_reg)
     logger.info("Ringkasan model:\n%s", get_model_summary(model))
     return model
 
@@ -226,10 +172,8 @@ if __name__ == "__main__":
     enable_gpu_memory_growth()
     verify_setup()
 
-    # TODO: Sesuaikan input_shape setelah sequence_length dan jumlah fitur
-    #       dari data aktual diketahui.
-    SEQUENCE_LENGTH = 60
-    N_FEATURES      = 3       # [compensation_rod_pct, regulator_rod_pct, power_np1000_kw]
+    SEQUENCE_LENGTH = 150   # sesuaikan dengan preprocessing.SEQUENCE_LENGTH
+    N_FEATURES      = 6    # [comp_rod, reg_rod, delta_comp, delta_reg, fuel_temp, power]
 
     model = build_lstm_model(input_shape=(SEQUENCE_LENGTH, N_FEATURES))
     print(model.summary())

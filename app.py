@@ -51,14 +51,9 @@ from predict import load_model as load_neutron_model
 from predict import load_inference_scalers, apply_power_guard
 
 
-# ==============================================================================
-# CUSTOM LAYER
-# ==============================================================================
-@tf.keras.utils.register_keras_serializable()
-class FixedDense(tf.keras.layers.Dense):
-    def __init__(self, *args, **kwargs):
-        kwargs.pop("quantization_config", None)
-        super().__init__(*args, **kwargs)
+# FixedDense sudah didefinisikan dan diregistrasi di predict.py
+# saat `from predict import load_neutron_model` dieksekusi di atas.
+# Tidak perlu definisi ulang di sini.
 
 
 # ==============================================================================
@@ -262,39 +257,36 @@ if model is None:
 
 
 # ==============================================================================
-# INISIALISASI SESSION STATE
-# ==============================================================================
-if "tick" not in st.session_state:
-    st.session_state["tick"] = 0
-    st.session_state["power_history"] = []
-    st.session_state["rod_komp_history"] = []
-    st.session_state["rod_peng_history"] = []
-    st.session_state["input_buffer"] = None
-
-
-# ==============================================================================
 # INISIALISASI BUFFER (RAW)
 # ==============================================================================
 # Gunakan nilai default suhu (35.0 C) jika tidak ada input spesifik
 FIXED_TEMP = 35.0
 
 if st.session_state["input_buffer"] is None:
-    # Buffer sekarang menyimpan data mentah (raw) 6 kolom
+    # ── Inisialisasi Buffer dengan Trajektori Ramp-up Realistis ────────────────
+    # MASALAH SEBELUMNYA: buffer diisi 150 baris identik (rod=X, power=Y konstan).
+    # Kondisi ini TIDAK PERNAH ADA di data training (dalam training, nilai selalu
+    # berubah gradual). Model mendapat input "out-of-distribution" → prediksi bias.
+    #
+    # FIX: buffer disimulasikan sebagai startup gradual dari (rod=0, power=0)
+    # menuju kondisi target (rod=target%, power=initial_power). Ini mereplikasi
+    # trajektori startup reaktor nyata yang dilihat model saat training.
     init_buffer = np.zeros((WINDOW_SIZE, 6), dtype=float)
 
-    # Inisialisasi dengan baris awal
-    row_init = prepare_row(
-        scalers,
-        rod_komp,
-        rod_peng,
-        0.0, # delta_komp
-        0.0, # delta_peng
-        FIXED_TEMP,
-        initial_power,
-    )
-
     for i in range(WINDOW_SIZE):
-        init_buffer[i] = row_init
+        t = i / max(WINDOW_SIZE - 1, 1)          # progress linier 0.0 → 1.0
+        curr_comp = float(rod_komp) * t
+        curr_reg  = float(rod_peng) * t
+        curr_pow  = float(initial_power) * t
+
+        t_prev    = max(0.0, (i - 1) / max(WINDOW_SIZE - 1, 1))
+        prev_comp = float(rod_komp) * t_prev
+        prev_reg  = float(rod_peng) * t_prev
+
+        d_comp = float(np.clip(curr_comp - prev_comp, -DELTA_CLIP_BOUND, DELTA_CLIP_BOUND))
+        d_reg  = float(np.clip(curr_reg  - prev_reg,  -DELTA_CLIP_BOUND, DELTA_CLIP_BOUND))
+
+        init_buffer[i] = np.array([curr_comp, curr_reg, d_comp, d_reg, FIXED_TEMP, curr_pow])
 
     st.session_state["input_buffer"] = init_buffer
     st.session_state["power_history"] = [float(initial_power)]

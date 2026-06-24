@@ -18,9 +18,6 @@ from sklearn.preprocessing import MinMaxScaler, StandardScaler
 
 from preprocessing import load_scaler, load_splits
 from runtime_env import (
-    BASE_DIR,
-    DATA_DIR,
-    IS_COLAB,
     MODEL_DIR,
     PROCESSED_DIR,
     RESULT_DIR,
@@ -31,9 +28,6 @@ from runtime_env import (
 )
 
 logger = logging.getLogger(__name__)
-
-RESULTS_DIR = RESULT_DIR
-MODELS_DIR  = MODEL_DIR
 
 
 # ---------------------------------------------------------------------------
@@ -265,15 +259,15 @@ def run_evaluation_pipeline(model_path: str | Path, model_name: str = "neutron")
     y_true_kw = target_scaler.inverse_transform(y_test.reshape(-1, 1)).reshape(-1)
 
     metrics = compute_metrics(y_true=y_true_kw, y_pred=y_pred_kw)
-    save_metrics(metrics, RESULTS_DIR / f"{model_name}_metrics.json")
-    plot_predictions(y_true_kw, y_pred_kw, RESULTS_DIR / f"{model_name}_pred_vs_actual.png")
-    plot_scatter(y_true_kw, y_pred_kw, RESULTS_DIR / f"{model_name}_scatter.png")
-    plot_residuals(y_true_kw, y_pred_kw, RESULTS_DIR / f"{model_name}_residuals.png")
+    save_metrics(metrics, RESULT_DIR / f"{model_name}_metrics.json")
+    plot_predictions(y_true_kw, y_pred_kw, RESULT_DIR / f"{model_name}_pred_vs_actual.png")
+    plot_scatter(y_true_kw, y_pred_kw, RESULT_DIR / f"{model_name}_scatter.png")
+    plot_residuals(y_true_kw, y_pred_kw, RESULT_DIR / f"{model_name}_residuals.png")
     logger.info("=== Evaluasi selesai: %s ===", model_name)
 
 
 if __name__ == "__main__":
     run_evaluation_pipeline(
-        model_path=MODELS_DIR / "neutron_best.keras",
+        model_path=MODEL_DIR / "neutron_best.keras",
         model_name="neutron"
     )
