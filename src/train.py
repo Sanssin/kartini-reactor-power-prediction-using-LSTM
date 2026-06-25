@@ -43,7 +43,7 @@ tf.random.set_seed(SEED)
 # Konfigurasi
 # ---------------------------------------------------------------------------
 
-EPOCHS          = 40s
+EPOCHS          = 45
 BATCH_SIZE      = 64
 PATIENCE        = 15    # untuk EarlyStopping
 
