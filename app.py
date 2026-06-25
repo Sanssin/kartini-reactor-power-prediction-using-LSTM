@@ -25,35 +25,36 @@ st.set_page_config(
 # ==============================================================================
 # KONSTANTA
 # ==============================================================================
-MODEL_PATH = "models/neutron_best.keras"
-ROD_SCALER_PATH = "data/processed/rod_scaler.pkl"
-DELTA_SCALER_PATH = "data/processed/delta_scaler.pkl"
-TEMP_SCALER_PATH = "data/processed/temp_scaler.pkl"
+MODEL_PATH         = "models/neutron_terbaru_best.keras"
+ROD_SCALER_PATH    = "data/processed/rod_scaler.pkl"
+DELTA_SCALER_PATH  = "data/processed/delta_scaler.pkl"
+POWER_LAG_SCALER_PATH = "data/processed/power_lag_scaler.pkl"
 TARGET_SCALER_PATH = "data/processed/target_scaler.pkl"
+POWER_SEED_PATH    = "data/processed/power_seed.npy"
 
 from preprocessing import SEQUENCE_LENGTH as WINDOW_SIZE
-MAX_HISTORY_DISPLAY = 300
+from preprocessing import DELTA_CLIP_BOUND, IDX_ROD_COLS, IDX_DELTA_COLS, IDX_POWER_LAG_COL
+from predict import (
+    load_model as load_neutron_model,
+    load_inference_scalers,
+    apply_power_guard,
+    prepare_input_sequence,
+    predict_next_delta_power,
+    reconstruct_absolute_power,
+)
+
+MAX_HISTORY_DISPLAY    = 300
 POWER_WARNING_THRESHOLD = 100.0
 POWER_ANOMALY_THRESHOLD = 150.0
 
 # Statistik performa model terbaru
 MODEL_RMSE = 0.518
-MODEL_MAE = 0.308
-MODEL_R2 = 0.9996
+MODEL_MAE  = 0.308
+MODEL_R2   = 0.9996
 
-from preprocessing import (
-    IDX_ROD_COLS, 
-    IDX_DELTA_COLS, 
-    IDX_TEMP_COL,
-    DELTA_CLIP_BOUND
-)
-from predict import load_model as load_neutron_model
-from predict import load_inference_scalers, apply_power_guard
-
-
-# FixedDense sudah didefinisikan dan diregistrasi di predict.py
-# saat `from predict import load_neutron_model` dieksekusi di atas.
-# Tidak perlu definisi ulang di sini.
+# Batas perubahan daya per timestep (2s) untuk anti-runaway
+# 2.0 kW/2s = 1 kW/s — cukup cepat untuk transisi nyata reaktor TRIGA
+MAX_DELTA_PER_STEP = 2.0
 
 
 # ==============================================================================
@@ -62,8 +63,7 @@ from predict import load_inference_scalers, apply_power_guard
 @st.cache_resource
 def load_resources():
     try:
-        # Gunakan loader standar dari src/predict.py
-        model = load_neutron_model(MODEL_PATH)
+        model   = load_neutron_model(MODEL_PATH)
         scalers = load_inference_scalers()
         return model, scalers
     except Exception as e:
@@ -72,77 +72,100 @@ def load_resources():
 
 
 # ==============================================================================
-# FUNGSI PREDIKSI
+# FUNGSI BANTU BUFFER
 # ==============================================================================
-def prepare_row(scalers, rod_komp, rod_peng, delta_komp, delta_peng, temp_c, power_kw):
-    """Membuat satu baris data mentah (6 kolom)."""
+def prepare_row(rod_komp: float, rod_peng: float,
+                delta_komp: float, delta_peng: float,
+                power_kw: float) -> np.ndarray:
+    """Membuat satu baris data mentah (5 kolom, belum di-scale).
+
+    Layout: [comp_rod, reg_rod, delta_comp, delta_reg, power_lag]
+    """
     return np.array([
-        float(rod_komp), 
-        float(rod_peng), 
-        float(delta_komp), 
-        float(delta_peng), 
-        float(temp_c), 
-        float(power_kw)
+        float(rod_komp),
+        float(rod_peng),
+        float(delta_komp),
+        float(delta_peng),
+        float(power_kw),
     ])
 
+
+# ==============================================================================
+# FUNGSI PREDIKSI
+# ==============================================================================
 def predict_one_step(
     model,
-    scalers,
-    input_buffer,
-    rod_komp,
-    rod_peng,
-    temp_c
-):
-    # 1. Hitung Delta (selisih dari baris terakhir di buffer)
-    last_row = input_buffer[-1]
-    delta_komp = np.clip(rod_komp - last_row[0], -DELTA_CLIP_BOUND, DELTA_CLIP_BOUND)
-    delta_peng = np.clip(rod_peng - last_row[1], -DELTA_CLIP_BOUND, DELTA_CLIP_BOUND)
-    
-    # 2. Siapkan baris fitur masa depan (t) untuk digabungkan dengan histori
-    # Namun model kita menggunakan (X(t-seq...t-1), Y(t)). 
-    # Di arsitektur baru, baris terakhir buffer adalah [rods(t), deltas(t), temp(t), power(t-1)]
-    # dan targetnya adalah power(t).
-    
-    # Scale buffer menggunakan logic src/predict.py
-    from predict import prepare_input_sequence
-    X_scaled = prepare_input_sequence(input_buffer, scalers, WINDOW_SIZE)
-    
-    # 3. Prediksi
-    power_pred_kw = model.predict(X_scaled, verbose=0)[0, 0]
-    
-    # Inverse scaling target
-    power_pred_kw = scalers["target"].inverse_transform([[power_pred_kw]])[0, 0]
-    power_pred_kw = apply_power_guard(power_pred_kw)
+    scalers: dict,
+    input_buffer: np.ndarray,
+    rod_komp: float,
+    rod_peng: float,
+) -> tuple[float, np.ndarray]:
+    """Prediksi satu langkah ke depan dan update buffer.
 
-    # 4. Update Buffer untuk langkah berikutnya
-    # Baris baru: [rod_komp(t), rod_peng(t), delta_komp(t), delta_peng(t), temp(t), power_pred(t)]
-    new_row = prepare_row(scalers, rod_komp, rod_peng, delta_komp, delta_peng, temp_c, power_pred_kw)
+    Alur:
+      1. Hitung delta rod dari baris terakhir buffer
+      2. Scale buffer → input LSTM
+      3. Prediksi Δpower (model output)
+      4. Rekonstruksi daya absolut: power_t = power_(t-1) + Δpower
+         dengan clamp ±MAX_DELTA_PER_STEP untuk mencegah runaway
+      5. Update buffer: geser 1 baris, tambahkan baris baru di akhir
+
+    Args:
+        model: Model LSTM terlatih.
+        scalers: Dict scaler inference.
+        input_buffer: Array (WINDOW_SIZE, 5) nilai RAW (belum di-scale).
+        rod_komp: Posisi rod kompensasi (%) saat ini.
+        rod_peng: Posisi rod pengatur (%) saat ini.
+
+    Returns:
+        Tuple (power_pred_kw, new_buffer):
+            power_pred_kw : daya absolut hasil prediksi (kW)
+            new_buffer    : buffer yang sudah diperbarui (WINDOW_SIZE, 5)
+    """
+    # 1. Delta rod dari posisi terakhir di buffer
+    last_row   = input_buffer[-1]
+    delta_komp = float(np.clip(rod_komp - last_row[0], -DELTA_CLIP_BOUND, DELTA_CLIP_BOUND))
+    delta_peng = float(np.clip(rod_peng - last_row[1], -DELTA_CLIP_BOUND, DELTA_CLIP_BOUND))
+
+    # 2. Scale buffer dan prediksi
+    X_scaled = prepare_input_sequence(input_buffer, scalers, WINDOW_SIZE)
+
+    # 3. Prediksi Δpower (nilai dalam kW, sudah inverse-transform)
+    delta_power_kw = predict_next_delta_power(model, X_scaled, scalers)
+
+    # 4. Rekonstruksi daya absolut dari power_lag terakhir di buffer
+    prev_power_kw = float(last_row[-1])  # power_lag baris terakhir
+    power_pred_kw = reconstruct_absolute_power(
+        prev_power_kw, delta_power_kw, MAX_DELTA_PER_STEP
+    )
+
+    # 5. Update buffer (geser + tambah baris baru)
+    new_row    = prepare_row(rod_komp, rod_peng, delta_komp, delta_peng, power_pred_kw)
     new_buffer = np.roll(input_buffer, -1, axis=0)
     new_buffer[-1] = new_row
 
-    return float(power_pred_kw), new_buffer
+    return power_pred_kw, new_buffer
 
 
 def predict_forward(
     model,
-    scalers,
-    input_buffer,
-    rod_komp,
-    rod_peng,
-    temp_c,
-    n_steps,
-):
-    predictions = []
+    scalers: dict,
+    input_buffer: np.ndarray,
+    rod_komp: float,
+    rod_peng: float,
+    n_steps: int,
+) -> list[float]:
+    """Prediksi n_steps ke depan secara autoregresif.
+
+    Mengembalikan daya absolut (kW) untuk setiap langkah ke depan,
+    cocok untuk ditampilkan sebagai garis prediksi di grafik.
+    """
+    predictions    = []
     current_buffer = input_buffer.copy()
 
     for _ in range(n_steps):
         pred, current_buffer = predict_one_step(
-            model,
-            scalers,
-            current_buffer,
-            rod_komp,
-            rod_peng,
-            temp_c
+            model, scalers, current_buffer, rod_komp, rod_peng
         )
         predictions.append(pred)
 
@@ -190,7 +213,7 @@ with st.sidebar:
         value=0.0,
         step=0.1,
         format="%.2f",
-        help="Batas: 0.0 - 100.0%"
+        help="Batas: 0.0 – 100.0%",
     )
 
     rod_peng = st.number_input(
@@ -200,20 +223,12 @@ with st.sidebar:
         value=0.0,
         step=0.1,
         format="%.2f",
-        help="Batas: 0.0 - 100.0%"
+        help="Batas: 0.0 – 100.0%",
     )
 
     st.divider()
 
-    st.header("⚙️ Pengaturan")
-
-    initial_power = st.number_input(
-        "Daya Awal (kW)",
-        min_value=0.0,
-        max_value=150.0,
-        value=0.0,
-        step=1.0,
-    )
+    st.header("⚙️ Pengaturan Prediksi")
 
     n_forward_steps = st.slider(
         "Langkah Prediksi ke Depan",
@@ -222,16 +237,30 @@ with st.sidebar:
         value=10,
     )
 
+    initial_power = st.number_input(
+        "Daya Awal (kW)",
+        min_value=0.0,
+        max_value=110.0,
+        value=0.0,
+        step=1.0,
+        help=(
+            "Daya awal reaktor saat simulasi dimulai. "
+            "Buffer diisi flat: rod=posisi slider, power=nilai ini. "
+            "Reset untuk mengubah nilai ini."
+        ),
+    )
+
     st.divider()
 
     st.header("📊 Info Model")
     st.write(f"**Nama:** {Path(MODEL_PATH).name}")
-    st.write(f"**Window Size:** {WINDOW_SIZE} steps")
+    st.write(f"**Window Size:** {WINDOW_SIZE} steps ({WINDOW_SIZE * 2}s)")
+    st.write(f"**Target:** Δpower → rekonstruksi ke kW absolut")
     st.write(
         {
             "RMSE": float(MODEL_RMSE),
-            "MAE": float(MODEL_MAE),
-            "R²": float(MODEL_R2),
+            "MAE":  float(MODEL_MAE),
+            "R²":   float(MODEL_R2),
         }
     )
 
@@ -240,11 +269,11 @@ with st.sidebar:
 # INISIALISASI SESSION STATE
 # ==============================================================================
 if "tick" not in st.session_state:
-    st.session_state["tick"] = 0
-    st.session_state["power_history"] = []
+    st.session_state["tick"]             = 0
+    st.session_state["power_history"]    = []
     st.session_state["rod_komp_history"] = []
     st.session_state["rod_peng_history"] = []
-    st.session_state["input_buffer"] = None
+    st.session_state["input_buffer"]     = None
 
 
 # ==============================================================================
@@ -257,45 +286,27 @@ if model is None:
 
 
 # ==============================================================================
-# INISIALISASI BUFFER (RAW)
+# INISIALISASI BUFFER
 # ==============================================================================
-# Gunakan nilai default suhu (35.0 C) jika tidak ada input spesifik
-FIXED_TEMP = 35.0
-
 if st.session_state["input_buffer"] is None:
-    # ── Inisialisasi Buffer dengan Trajektori Ramp-up Realistis ────────────────
-    # MASALAH SEBELUMNYA: buffer diisi 150 baris identik (rod=X, power=Y konstan).
-    # Kondisi ini TIDAK PERNAH ADA di data training (dalam training, nilai selalu
-    # berubah gradual). Model mendapat input "out-of-distribution" → prediksi bias.
+    # Buffer diinisialisasi FLAT: semua 90 baris identik dengan kondisi awal user.
+    # Ini memastikan konsistensi antara apa yang user lihat di slider
+    # dengan konteks historis yang diterima model.
     #
-    # FIX: buffer disimulasikan sebagai startup gradual dari (rod=0, power=0)
-    # menuju kondisi target (rod=target%, power=initial_power). Ini mereplikasi
-    # trajektori startup reaktor nyata yang dilihat model saat training.
-    init_buffer = np.zeros((WINDOW_SIZE, 6), dtype=float)
+    # Layout tiap baris: [rod_komp, rod_peng, delta_komp=0, delta_peng=0, power_lag]
+    # delta=0 karena diasumsikan rod sudah di posisi ini sejak lama (stabil).
+    init_row    = prepare_row(rod_komp, rod_peng, 0.0, 0.0, initial_power)
+    init_buffer = np.tile(init_row, (WINDOW_SIZE, 1))  # (90, 5)
 
-    for i in range(WINDOW_SIZE):
-        t = i / max(WINDOW_SIZE - 1, 1)          # progress linier 0.0 → 1.0
-        curr_comp = float(rod_komp) * t
-        curr_reg  = float(rod_peng) * t
-        curr_pow  = float(initial_power) * t
-
-        t_prev    = max(0.0, (i - 1) / max(WINDOW_SIZE - 1, 1))
-        prev_comp = float(rod_komp) * t_prev
-        prev_reg  = float(rod_peng) * t_prev
-
-        d_comp = float(np.clip(curr_comp - prev_comp, -DELTA_CLIP_BOUND, DELTA_CLIP_BOUND))
-        d_reg  = float(np.clip(curr_reg  - prev_reg,  -DELTA_CLIP_BOUND, DELTA_CLIP_BOUND))
-
-        init_buffer[i] = np.array([curr_comp, curr_reg, d_comp, d_reg, FIXED_TEMP, curr_pow])
-
-    st.session_state["input_buffer"] = init_buffer
-    st.session_state["power_history"] = [float(initial_power)]
+    st.session_state["input_buffer"]     = init_buffer
+    st.session_state["power_history"]    = [float(initial_power)]
     st.session_state["rod_komp_history"] = [float(rod_komp)]
     st.session_state["rod_peng_history"] = [float(rod_peng)]
 
 
+
 # ==============================================================================
-# LOGIKA SIMULASI
+# LOGIKA SIMULASI (1 STEP PER RERUN)
 # ==============================================================================
 if st.session_state["is_running"]:
     power_t1, new_buffer = predict_one_step(
@@ -304,24 +315,24 @@ if st.session_state["is_running"]:
         st.session_state["input_buffer"],
         rod_komp,
         rod_peng,
-        FIXED_TEMP
     )
 
-    st.session_state["tick"] += 1
+    st.session_state["tick"]        += 1
     st.session_state["input_buffer"] = new_buffer
 
     st.session_state["power_history"].append(float(power_t1))
     st.session_state["rod_komp_history"].append(float(rod_komp))
     st.session_state["rod_peng_history"].append(float(rod_peng))
 
+    # Batasi panjang history yang ditampilkan
     if len(st.session_state["power_history"]) > MAX_HISTORY_DISPLAY:
-        st.session_state["power_history"] = st.session_state["power_history"][-MAX_HISTORY_DISPLAY:]
+        st.session_state["power_history"]    = st.session_state["power_history"][-MAX_HISTORY_DISPLAY:]
         st.session_state["rod_komp_history"] = st.session_state["rod_komp_history"][-MAX_HISTORY_DISPLAY:]
         st.session_state["rod_peng_history"] = st.session_state["rod_peng_history"][-MAX_HISTORY_DISPLAY:]
 
 
 # ==============================================================================
-# PREDIKSI KE DEPAN
+# PREDIKSI KE DEPAN (N STEPS)
 # ==============================================================================
 forward_preds = predict_forward(
     model,
@@ -329,7 +340,6 @@ forward_preds = predict_forward(
     st.session_state["input_buffer"],
     rod_komp,
     rod_peng,
-    FIXED_TEMP,
     n_forward_steps,
 )
 
@@ -339,32 +349,36 @@ forward_preds = predict_forward(
 # ==============================================================================
 st.title("☢️ Dashboard Prediksi Daya Reaktor Kartini")
 st.markdown(
-    "Dashboard pemantauan dan simulasi prediksi daya reaktor berbasis model LSTM Autoregresif."
+    "Dashboard simulasi prediksi daya reaktor berbasis model **LSTM Δpower** — "
+    "memprediksi perubahan daya per langkah lalu merekonstruksi ke nilai absolut (kW)."
 )
 
 current_power = float(st.session_state["power_history"][-1])
 
-status_text = "NORMAL"
+status_text  = "NORMAL"
+status_color = "normal"
 if current_power > POWER_ANOMALY_THRESHOLD:
-    status_text = "ANOMALI"
+    status_text  = "⛔ ANOMALI"
+    status_color = "inverse"
 elif current_power > POWER_WARNING_THRESHOLD:
-    status_text = "PERHATIAN"
+    status_text  = "⚠ PERHATIAN"
+    status_color = "off"
 
 
 # ==============================================================================
-# METRIC (DIPERBAIKI)
+# METRIC ROW
 # ==============================================================================
 col1, col2, col3, col4, col5 = st.columns(5)
 
-col1.metric("Daya Saat Ini", f"{current_power:.2f} kW")
-col2.metric("Status Reaktor", status_text)
-col3.metric("Total Tick", int(st.session_state["tick"]))
-col4.metric("Rod Kompensasi", f"{float(rod_komp):.1f}%")
-col5.metric("Rod Pengatur", f"{float(rod_peng):.1f}%")
+col1.metric("Daya Saat Ini",   f"{current_power:.2f} kW")
+col2.metric("Status Reaktor",  status_text)
+col3.metric("Total Tick",      int(st.session_state["tick"]))
+col4.metric("Rod Kompensasi",  f"{float(rod_komp):.1f}%")
+col5.metric("Rod Pengatur",    f"{float(rod_peng):.1f}%")
 
 
 # ==============================================================================
-# GRAFIK DAYA
+# GRAFIK DAYA — MENAMPILKAN NILAI ABSOLUT (kW)
 # ==============================================================================
 history_len = len(st.session_state["power_history"])
 
@@ -374,7 +388,6 @@ x_history = list(
         st.session_state["tick"] + 1,
     )
 )
-
 x_forward = list(
     range(
         st.session_state["tick"] + 1,
@@ -388,39 +401,43 @@ fig_power.add_trace(
     go.Scatter(
         x=x_history,
         y=st.session_state["power_history"],
-        name="Daya Historis",
-        line=dict(width=2),
+        name="Daya Historis (kW)",
+        line=dict(color="#4FC3F7", width=2),
     )
 )
 
 fig_power.add_trace(
     go.Scatter(
         x=[x_history[-1]] + x_forward,
-        y=[current_power] + forward_preds,
-        name="Prediksi ke Depan",
-        line=dict(width=2, dash="dash"),
+        y=[current_power]  + forward_preds,
+        name="Prediksi ke Depan (kW)",
+        line=dict(color="#FFB74D", width=2, dash="dash"),
     )
 )
 
 fig_power.add_hline(
     y=POWER_WARNING_THRESHOLD,
-    line_dash="dash",
-    annotation_text="Batas Operasi",
+    line_dash="dot",
+    line_color="orange",
+    annotation_text="Batas Operasi (100 kW)",
+    annotation_position="top right",
 )
-
 fig_power.add_hline(
     y=POWER_ANOMALY_THRESHOLD,
-    line_dash="dash",
-    annotation_text="Batas Anomali",
+    line_dash="dot",
+    line_color="red",
+    annotation_text="Batas Anomali (150 kW)",
+    annotation_position="top right",
 )
 
 fig_power.update_layout(
-    title="Grafik Daya Reaktor Kartini",
+    title="Grafik Daya Reaktor Kartini (kW Absolut)",
     xaxis_title="Timestep",
     yaxis_title="Daya (kW)",
     template="plotly_dark",
     height=400,
     yaxis_range=[0, 160],
+    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
 )
 
 st.plotly_chart(fig_power, use_container_width=True)
@@ -435,17 +452,16 @@ fig_rods.add_trace(
     go.Scatter(
         x=x_history,
         y=st.session_state["rod_komp_history"],
-        name="Rod Kompensasi",
-        line=dict(width=2),
+        name="Rod Kompensasi (%)",
+        line=dict(color="#CE93D8", width=2),
     )
 )
-
 fig_rods.add_trace(
     go.Scatter(
         x=x_history,
         y=st.session_state["rod_peng_history"],
-        name="Rod Pengatur",
-        line=dict(width=2),
+        name="Rod Pengatur (%)",
+        line=dict(color="#80CBC4", width=2),
     )
 )
 
@@ -456,20 +472,22 @@ fig_rods.update_layout(
     template="plotly_dark",
     height=250,
     yaxis_range=[0, 100],
+    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
 )
 
 st.plotly_chart(fig_rods, use_container_width=True)
 
 
 # ==============================================================================
-# TABEL PREDIKSI
+# TABEL PREDIKSI KE DEPAN
 # ==============================================================================
 st.subheader("📋 Tabel Prediksi ke Depan")
 
 df_pred = pd.DataFrame(
     {
-        "Langkah": [f"t+{i+1}" for i in range(n_forward_steps)],
-        "Timestep": x_forward,
+        "Langkah":            [f"t+{i+1}" for i in range(n_forward_steps)],
+        "Timestep":           x_forward,
+        "Waktu (detik)":      [(i + 1) * 2 for i in range(n_forward_steps)],
         "Prediksi Daya (kW)": [round(float(p), 3) for p in forward_preds],
     }
 )
@@ -487,4 +505,3 @@ st.dataframe(
 if st.session_state["is_running"]:
     time.sleep(float(sim_speed))
     st.rerun()
-

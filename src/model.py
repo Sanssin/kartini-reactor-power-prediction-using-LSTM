@@ -172,8 +172,10 @@ if __name__ == "__main__":
     enable_gpu_memory_growth()
     verify_setup()
 
-    SEQUENCE_LENGTH = 150   # sesuaikan dengan preprocessing.SEQUENCE_LENGTH
-    N_FEATURES      = 6    # [comp_rod, reg_rod, delta_comp, delta_reg, fuel_temp, power]
+    # Sesuaikan dengan preprocessing.SEQUENCE_LENGTH dan jumlah fitur baru
+    SEQUENCE_LENGTH = 90   # 90 timestep × 2s = 3 menit konteks
+    N_FEATURES      = 5    # [comp_rod, reg_rod, delta_comp, delta_reg, power_lag]
+                           # fuel_temp_c dihapus (dependent variable)
 
     model = build_lstm_model(input_shape=(SEQUENCE_LENGTH, N_FEATURES))
     print(model.summary())

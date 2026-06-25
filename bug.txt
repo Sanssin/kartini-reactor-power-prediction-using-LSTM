@@ -1,0 +1,154 @@
+============================================================
+ROOT CAUSE ANALYSIS – STREAMLIT LSTM REACTOR POWER MODEL
+============================================================
+
+GEJALA:
+- Daya prediksi selalu naik terus hingga maksimum (runaway growth)
+- Terjadi walaupun rod kompensasi dan regulating = 0 (tidak berubah)
+- Model tidak stabil dan tidak mengikuti kontrol input
+
+------------------------------------------------------------
+ROOT CAUSE UTAMA (KRITIS)
+------------------------------------------------------------
+
+1. ❌ INFERENSI STREAMLIT TIDAK KONSISTEN DENGAN TRAINING PIPELINE
+
+Di preprocessing + training:
+- Model dilatih dengan FEATURE URUTAN:
+  [comp_rod, reg_rod, delta_comp, delta_reg, temp, power]
+
+- Delta dihitung dari data historis REAL (ground truth):
+  delta = diff(rod_t - rod_t-1)
+
+Di Streamlit:
+- delta dihitung dari buffer simulasi manual:
+  delta = rod_now - last_row
+
+MASALAH:
+➡ Distribusi delta saat inference ≠ distribusi delta saat training
+➡ Model menerima input "out-of-distribution"
+➡ Output menjadi drift (power selalu naik)
+
+------------------------------------------------------------
+
+2. ❌ BUFFER SIMULASI TIDAK REALISTIS (MAJOR ISSUE)
+
+Di Streamlit init buffer:
+- Dibuat "ramp linear artificial" dari 0 → rod_target → power_target
+
+MASALAH:
+➡ Data training tidak pernah berupa ramp linear sempurna
+➡ Model jadi belajar pola fiktif di awal runtime
+➡ Ini menciptakan bias awal yang tidak stabil
+
+------------------------------------------------------------
+
+3. ❌ INCONSISTENCY: TARGET SCALING vs INFERENCE
+
+Di training:
+- target = StandardScaler (power_np1000_kw)
+
+Di inference:
+- model output → inverse_transform(target_scaler)
+
+OK secara konsep, tetapi:
+
+MASALAH TURUNAN:
+- model sudah dilatih pada distribusi stabil
+- inference buffer drift → scaling inverse memperbesar error drift
+
+------------------------------------------------------------
+
+4. ❌ AUTOREGRESSIVE FEEDBACK ERROR (POSITIVE FEEDBACK LOOP)
+
+Di Streamlit:
+- power_pred dimasukkan kembali ke buffer sebagai input berikutnya
+
+MASALAH:
+rod tidak berubah → tetapi:
+power_pred naik sedikit →
+masuk buffer →
+model membaca history power naik →
+model mengasumsikan “reaktor sedang naik daya” →
+predict naik lagi
+
+➡ LOOP POSITIF → runaway growth
+
+------------------------------------------------------------
+5. ❌ FEATURE DESIGN ISSUE (KRITIS)
+
+Model memakai:
+- rod absolute
+- delta rod
+- temperature
+- power lag (di buffer)
+
+MASALAH:
+- Tidak ada explicit "control constraint"
+- Tidak ada physical damping / energy conservation constraint
+- Model purely statistical → mudah divergen saat OOD
+
+------------------------------------------------------------
+6. ⚠️ MINOR: TEMPERATURE FIXED CONSTANT (35C)
+
+Di Streamlit:
+- temp_c = 35.0 konstan
+
+MASALAH:
+- training kemungkinan memakai variasi temperatur
+- inference jadi input distribution shift tambahan
+
+------------------------------------------------------------
+7. ⚠️ DELTA CLIPPING BEDA REALITY vs SIMULATION
+
+- training: delta di-clip [-1, 1]
+- inference: delta dari perubahan buffer bisa lebih "halus / bias"
+
+------------------------------------------------------------
+KESIMPULAN ROOT CAUSE UTAMA (URUT PRIORITAS)
+
+1. ❗ Delta feature mismatch (training vs inference)  ← PRIMARY BUG
+2. ❗ Autoregressive feedback loop tanpa constraint
+3. ❗ Buffer initialization tidak realistis
+4. ❗ Distribution shift (temp konstan + synthetic ramp)
+5. ❗ Tidak ada physical stabilizer / constraint layer
+
+------------------------------------------------------------
+DAMPAK UTAMA
+
+➡ Model tidak benar-benar “mengontrol reaktor”
+➡ Model hanya mempelajari korelasi statistik power-time
+➡ Saat inference:
+   small bias → accumulates → exponential drift → saturation max
+
+------------------------------------------------------------
+============================================================
+REKOMENDASI FIX (HIGH LEVEL)
+============================================================
+
+FIX 1 (WAJIB):
+Gunakan cara yang sama seperti training untuk delta:
+
+- delta HARUS berasal dari history buffer asli
+- bukan rod_now - last_row approximation
+
+FIX 2:
+Jangan update power ke input buffer secara langsung tanpa filtering
+
+FIX 3:
+Hilangkan ramp initialization → gunakan real historical snapshot
+
+FIX 4:
+Tambahkan stabilizer:
+- exponential smoothing pada prediction
+- atau clamp Δpower per step
+
+FIX 5 (BEST PRACTICE):
+Ubah model menjadi:
+- predict Δpower, bukan absolute power
+atau
+- gunakan physics-informed constraint loss
+
+============================================================
+END OF REPORT
+============================================================

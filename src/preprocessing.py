@@ -32,7 +32,9 @@ from runtime_env import (
 # Konfigurasi
 # ---------------------------------------------------------------------------
 
-TARGET_SCALER_PATH = PROCESSED_DIR / "target_scaler.pkl"
+TARGET_SCALER_PATH     = PROCESSED_DIR / "target_scaler.pkl"
+POWER_LAG_SCALER_PATH  = PROCESSED_DIR / "power_lag_scaler.pkl"
+POWER_SEED_PATH        = PROCESSED_DIR / "power_seed.npy"
 
 TARGET_COL  = "power_np1000_kw"
 SESSION_COL = "session_id"
@@ -49,47 +51,50 @@ OPERATIONAL_MAX = 100    # batas operasi administratif saat ini
 
 # Hyperparameter preprocessing
 # SEQUENCE_LENGTH: jumlah timestep per input window LSTM.
-# Nilai sementara — harus diperbarui dari hasil ACF/PACF Δdaya di EDA
-# Fase B (notebook 01_explorasi_data.ipynb, setelah resampling ke 2s).
-# Jangan gunakan hasil cross-correlation data mentah karena interval
-# sampling tidak seragam (std ~77 detik) sehingga lag=0 tidak valid.
-SEQUENCE_LENGTH     = 150    # sebelumnya 60 (berdasarkan ACF/PACF EDA)
+# Diturunkan dari 150 ke 90 (3 menit @ 2s) untuk:
+#   - Lebih banyak sequences per sesi (meningkatkan diversity training)
+#   - Training lebih cepat
+#   - Cross-correlation menunjukkan lag terpanjang bermakna ≈ 0 detik
+SEQUENCE_LENGTH     = 90     # 90 × 2s = 3 menit konteks historis
 RESAMPLE_FREQ       = "2s"  # Interval resampling 2 detik
 GAP_THRESHOLD       = pd.Timedelta(minutes=30)  # Pecah sesi jika gap > 30 menit
 ZERO_POWER_CONTEXT  = 10    # Baris zero-power yang disisakan di awal (sebelum daya naik)
                             # dan di akhir (setelah daya turun) setiap sub-sesi.
                             # Nilai 10 × 2s = 20 detik konteks, cukup untuk mencakup
                             # jeda ~30 detik antara gerakan rod pertama dan respons daya.
-MIN_SESSION_ROWS    = 155    # sebelumnya 63 (harus > SEQUENCE_LENGTH + buffer)
+MIN_SESSION_ROWS    = 95     # harus > SEQUENCE_LENGTH + buffer (90 + 5)
 DELTA_CLIP_BOUND    = 1.0    # batas maksimum laju perubahan rod (pct/2s)
 TEST_SIZE           = 0.2   # proporsi sesi untuk test
 VAL_SIZE            = 0.1   # proporsi sesi untuk validasi
 RANDOM_SEED         = 42
 
 # Kolom fitur dan target (hasil merge script)
+# fuel_temp_c DIHAPUS: suhu bahan bakar adalah AKIBAT daya (bukan sebab),
+# tidak tersedia sebagai input real-time di Streamlit, dan menyebabkan
+# distribusi shift saat inference (hardcoded 35°C ≠ suhu operasi nyata).
 FEATURE_COLS = [
     "compensation_rod_pct",
     "regulator_rod_pct",
     "delta_comp_rod",
     "delta_reg_rod",
-    "fuel_temp_c",
 ]
 
 RAW_LOAD_COLS = [
     "safety_rod_pct",
     "compensation_rod_pct",
     "regulator_rod_pct",
-    "fuel_temp_c",
     "power_np1000_kw",
     "session_id",
     "timestamp",
 ]
 
 # Konstanta indeks kolom untuk scaling
-IDX_ROD_COLS   = [0, 1]   # comp_rod, reg_rod
-IDX_DELTA_COLS = [2, 3]   # delta_comp_rod, delta_reg_rod
-IDX_TEMP_COL   = [4]      # fuel_temp_c
-# target (power_np1000_kw) selalu kolom terakhir (indeks -1)
+# Layout kolom X: [comp_rod(0), reg_rod(1), delta_comp(2), delta_reg(3), power_lag(4)]
+IDX_ROD_COLS      = [0, 1]  # comp_rod, reg_rod
+IDX_DELTA_COLS    = [2, 3]  # delta_comp_rod, delta_reg_rod
+IDX_POWER_LAG_COL = [4]     # power_lag (daya absolut pada timestep t, input ke model)
+# Target y: Δpower (power_t+1 - power_t) — bukan absolute power
+# Target selalu di-scale dengan target_scaler secara terpisah
 
 # File metadata hasil EDA
 ELIGIBLE_SESSIONS_PATH = BASE_DIR / "notebooks" / "results" / "eda_eligible_sessions.csv"
@@ -402,25 +407,34 @@ def create_sequences_for_session(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Membuat pasangan (X, y) dari data satu sesi menggunakan sliding window.
 
-    Penyelarasan Waktu (Time-Alignment):
-    - Fitur Batang Kendali: Menggunakan posisi saat ini (t-seq_len+1 s/d t)
-    - Fitur Power Diff: Menggunakan histori perubahan (t-seq_len s/d t-1)
-    - Target: Perubahan daya saat ini (t)
+    Layout kolom input `data`:
+        [0] comp_rod_pct    — posisi rod kompensasi (%)
+        [1] reg_rod_pct     — posisi rod pengatur (%)
+        [2] delta_comp_rod  — laju perubahan rod kompensasi (pct/2s)
+        [3] delta_reg_rod   — laju perubahan rod pengatur (pct/2s)
+        [4] power_lag       — daya reaktor pada timestep t (kW)
 
-    Hal ini memungkinkan model mempelajari dampak langsung aksi batang kendali
-    terhadap perubahan daya pada timestep yang sama.
+    Target y:
+        Δpower = power(t + seq_len) − power(t + seq_len − 1)  [kW]
+        Model memprediksi PERUBAHAN daya, bukan nilai absolutnya.
+        Prediksi ke nilai absolut dilakukan via cumsum di inference.
+
+    Keunggulan prediksi Δpower:
+        - Stasioner → konvergen lebih stabil
+        - Saat rod tidak berubah → Δpower ≈ 0 → daya stabil (tidak drift ke 100 kW)
+        - Tidak ada 'gravitasi' ke nilai dominan training
 
     Args:
-        data: Array 2D shape (n_timesteps, 3). Kolom: [comp_rod, reg_rod, power_np1000_kw].
+        data: Array 2D shape (n_timesteps, 5).
         seq_len: Jumlah timestep per input sequence.
 
     Returns:
         Tuple (X, y):
-            X shape: (n_samples, seq_len, 3)
-            y shape: (n_samples,)
+            X shape: (n_samples, seq_len, 5)
+            y shape: (n_samples,)  — nilai Δpower dalam kW (belum di-scale)
     """
     n_timesteps = len(data)
-    # Butuh minimal seq_len + 1 baris untuk menyelaraskan rods(t) dengan power(t)
+    # Butuh seq_len + 1 baris: seq_len untuk window X dan 1 extra untuk hitung Δpower
     if n_timesteps <= seq_len:
         logger.warning(
             "Sesi terlalu pendek: %s baris <= seq_len %s, dilewati.",
@@ -433,14 +447,17 @@ def create_sequences_for_session(
         return empty_X, empty_y
 
     X, y = [], []
-    # Loop hingga n_timesteps - seq_len agar data[index + seq_len] (waktu t) tersedia
     for index in range(n_timesteps - seq_len):
-        sequence = data[index : index + seq_len, :]
-        target   = data[index + seq_len, -1]
+        sequence  = data[index : index + seq_len, :]       # (seq_len, 5)
+        # Δpower = power pada t+seq_len dikurangi power pada t+seq_len-1
+        delta_power = (
+            float(data[index + seq_len, -1])
+            - float(data[index + seq_len - 1, -1])
+        )
         X.append(sequence)
-        y.append(target)
+        y.append(delta_power)
 
-    return np.asarray(X), np.asarray(y)
+    return np.asarray(X, dtype=np.float32), np.asarray(y, dtype=np.float32)
 
 
 def create_all_sequences(
@@ -550,42 +567,62 @@ def fit_global_scalers(
 ) -> dict:
     """
     Fit scaler terpisah untuk setiap kelompok fitur.
-    Kolom dalam X_train (urutan wajib sesuai FEATURE_COLS + target):
-      [0]   comp_rod_pct      → rod_scaler (MinMaxScaler, fit dari data)
-      [1]   reg_rod_pct       → rod_scaler (MinMaxScaler, fit dari data)
-      [2]   delta_comp_rod    → delta_scaler (MinMaxScaler, bounds eksplisit [-1,1])
-      [3]   delta_reg_rod     → delta_scaler (MinMaxScaler, bounds eksplisit [-1,1])
-      [4]   fuel_temp_c       → temp_scaler (StandardScaler, fit dari data)
-      [-1]  power_np1000_kw   → target_scaler (StandardScaler, fit dari y_train)
+
+    Layout kolom X_train (urutan wajib sesuai FEATURE_COLS + [TARGET_COL]):
+      [0]   comp_rod_pct      → rod_scaler    (MinMaxScaler, fit dari data aktual)
+      [1]   reg_rod_pct       → rod_scaler    (MinMaxScaler, fit dari data aktual)
+      [2]   delta_comp_rod    → delta_scaler  (MinMaxScaler, bounds eksplisit [-1,1])
+      [3]   delta_reg_rod     → delta_scaler  (MinMaxScaler, bounds eksplisit [-1,1])
+      [4]   power_lag         → power_lag_scaler (StandardScaler, fit dari data aktual)
+
+    y_train: Δpower [kW] → target_scaler (StandardScaler, fit dari y_train)
+
+    Catatan: fuel_temp_c dihapus dari fitur karena merupakan variabel
+    dependen (akibat daya) dan tidak tersedia sebagai input real-time.
     """
     n_samples = X_train.shape[0] * X_train.shape[1]
-    
-    # Rod scaler: MinMaxScaler fit dari data aktual
+
+    # Rod scaler: MinMaxScaler fit dari data aktual (rod 0–100%)
     rod_data = X_train[:, :, IDX_ROD_COLS].reshape(n_samples, len(IDX_ROD_COLS))
     rod_scaler = MinMaxScaler()
     rod_scaler.fit(rod_data)
-    
-    # Delta scaler: MinMaxScaler dengan bounds EKSPLISIT [-1, 1]
-    # Tidak di-fit dari data agar tidak bergantung pada distribusi (63% zero)
+
+    # Delta scaler: bounds EKSPLISIT [-DELTA_CLIP_BOUND, DELTA_CLIP_BOUND]
+    # Tidak di-fit dari data untuk menghindari bias distribusi (mayoritas zero)
     delta_scaler = MinMaxScaler(feature_range=(-1, 1))
     delta_scaler.fit(np.array([[-DELTA_CLIP_BOUND, -DELTA_CLIP_BOUND],
                                 [ DELTA_CLIP_BOUND,  DELTA_CLIP_BOUND]]))
-    
-    # Temperature scaler: StandardScaler fit dari data
-    temp_data = X_train[:, :, IDX_TEMP_COL].reshape(n_samples, len(IDX_TEMP_COL))
-    temp_scaler = StandardScaler()
-    temp_scaler.fit(temp_data)
-    
-    # Target scaler: StandardScaler fit dari y_train (tidak berubah)
+
+    # Power lag scaler: StandardScaler fit dari daya absolut di X (0–110 kW)
+    power_lag_data = X_train[:, :, IDX_POWER_LAG_COL].reshape(
+        n_samples, len(IDX_POWER_LAG_COL)
+    )
+    power_lag_scaler = StandardScaler()
+    power_lag_scaler.fit(power_lag_data)
+
+    # Target scaler: StandardScaler fit dari Δpower di y_train
+    # y_train berisi nilai Δpower mentah (kW) — bukan absolute power
     target_scaler = StandardScaler()
     target_scaler.fit(y_train.reshape(-1, 1))
-    
+
     logger.info("Semua scaler berhasil di-fit dari data training.")
+    logger.info(
+        "  rod_scaler range     : [%.2f, %.2f] → [0,1]",
+        rod_scaler.data_min_.min(), rod_scaler.data_max_.max()
+    )
+    logger.info(
+        "  power_lag_scaler     : mean=%.2f kW, std=%.2f kW",
+        power_lag_scaler.mean_[0], power_lag_scaler.scale_[0]
+    )
+    logger.info(
+        "  target (Δpower)      : mean=%.4f kW, std=%.4f kW",
+        target_scaler.mean_[0], target_scaler.scale_[0]
+    )
     return {
-        "rod": rod_scaler,
-        "delta": delta_scaler,
-        "temp": temp_scaler,
-        "target": target_scaler,
+        "rod":       rod_scaler,
+        "delta":     delta_scaler,
+        "power_lag": power_lag_scaler,
+        "target":    target_scaler,
     }
 
 
@@ -595,34 +632,39 @@ def apply_global_scaling(
 ) -> dict[str, np.ndarray]:
     """
     Menerapkan scaling kolom-spesifik ke semua split (train/val/test).
-    Urutan kolom dalam X harus sesuai dengan FEATURE_COLS + [TARGET_COL].
+
+    Urutan kolom X: [comp_rod(0), reg_rod(1), delta_comp(2), delta_reg(3), power_lag(4)]
+    y: Δpower (kW) → di-scale dengan target_scaler
     """
-    rod_scaler    = scalers["rod"]
-    delta_scaler  = scalers["delta"]
-    temp_scaler   = scalers["temp"]
-    target_scaler = scalers["target"]
-    
+    rod_scaler       = scalers["rod"]
+    delta_scaler     = scalers["delta"]
+    power_lag_scaler = scalers["power_lag"]
+    target_scaler    = scalers["target"]
+
     scaled_splits = {}
     required_X = [k for k in splits if k.startswith("X_")]
     required_y = [k for k in splits if k.startswith("y_")]
-    
+
     for x_key in required_X:
         X_array = splits[x_key].copy()
         n, t, f = X_array.shape
         X_2d = X_array.reshape(n * t, f)
-        
-        X_2d[:, IDX_ROD_COLS]   = rod_scaler.transform(X_2d[:, IDX_ROD_COLS])
-        X_2d[:, IDX_DELTA_COLS] = delta_scaler.transform(X_2d[:, IDX_DELTA_COLS])
-        X_2d[:, IDX_TEMP_COL]   = temp_scaler.transform(X_2d[:, IDX_TEMP_COL])
-        X_2d[:, -1]              = target_scaler.transform(
-                                       X_2d[:, -1].reshape(-1, 1)).reshape(-1)
-        
+
+        X_2d[:, IDX_ROD_COLS]      = rod_scaler.transform(X_2d[:, IDX_ROD_COLS])
+        X_2d[:, IDX_DELTA_COLS]    = delta_scaler.transform(X_2d[:, IDX_DELTA_COLS])
+        # IDX_POWER_LAG_COL = [4] → X_2d[:, [4]] shape (n, 1)
+        # transform langsung tanpa reshape tambahan karena shape sudah (n, 1)
+        X_2d[:, IDX_POWER_LAG_COL] = power_lag_scaler.transform(
+            X_2d[:, IDX_POWER_LAG_COL]
+        )
+
         scaled_splits[x_key] = X_2d.reshape(n, t, f)
-        
+
     for y_key in required_y:
         scaled_splits[y_key] = target_scaler.transform(
-            splits[y_key].reshape(-1, 1)).reshape(-1)
-            
+            splits[y_key].reshape(-1, 1)
+        ).reshape(-1)
+
     return scaled_splits
 
 
@@ -690,17 +732,27 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
     X, y = create_all_sequences(df, seq_len=SEQUENCE_LENGTH)
     splits = split_data(X, y)
     
+    # Simpan power_seed (raw, belum di-scale) sebelum scaling
+    # Digunakan sebagai buffer awal Streamlit agar konteks historis realistis
+    # Ambil sequence pertama dari X_train (90 timestep dari sesi training awal)
+    power_seed = splits["X_train"][0]  # shape (SEQUENCE_LENGTH, 5), nilai raw
+    np.save(POWER_SEED_PATH, power_seed)
+    logger.info(
+        "Power seed tersimpan: %s, shape=%s, power_lag terakhir=%.2f kW",
+        POWER_SEED_PATH, power_seed.shape, power_seed[-1, -1]
+    )
+
     # Fit dan terapkan scaling
     scalers = fit_global_scalers(splits["X_train"], splits["y_train"])
     scaled_splits = apply_global_scaling(splits, scalers)
-    
-    # Simpan semua scaler terpisah
-    joblib.dump(scalers["rod"],    PROCESSED_DIR / "rod_scaler.pkl")
-    joblib.dump(scalers["delta"],  PROCESSED_DIR / "delta_scaler.pkl")
-    joblib.dump(scalers["temp"],   PROCESSED_DIR / "temp_scaler.pkl")
-    joblib.dump(scalers["target"], PROCESSED_DIR / "target_scaler.pkl")
-    logger.info("Keempat scaler (rod, delta, temp, target) berhasil disimpan.")
-    
+
+    # Simpan semua scaler (3 scaler: rod, delta, power_lag, target)
+    joblib.dump(scalers["rod"],       PROCESSED_DIR / "rod_scaler.pkl")
+    joblib.dump(scalers["delta"],     PROCESSED_DIR / "delta_scaler.pkl")
+    joblib.dump(scalers["power_lag"], PROCESSED_DIR / "power_lag_scaler.pkl")
+    joblib.dump(scalers["target"],    PROCESSED_DIR / "target_scaler.pkl")
+    logger.info("Scaler (rod, delta, power_lag, target) berhasil disimpan.")
+
     # Simpan hasil split
     save_splits(scaled_splits, SPLITS_DIR)
 

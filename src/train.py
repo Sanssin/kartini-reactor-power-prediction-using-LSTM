@@ -43,7 +43,7 @@ tf.random.set_seed(SEED)
 # Konfigurasi
 # ---------------------------------------------------------------------------
 
-EPOCHS          = 20
+EPOCHS          = 40s
 BATCH_SIZE      = 64
 PATIENCE        = 15    # untuk EarlyStopping
 
@@ -97,53 +97,58 @@ def get_callbacks(model_checkpoint_path: str | Path) -> list[tf.keras.callbacks.
 # ---------------------------------------------------------------------------
 
 def compute_sample_weights(y_train_unscaled: np.ndarray) -> np.ndarray:
-    """Menghitung sample weight berdasarkan distribusi power region.
+    """Menghitung sample weight berdasarkan magnitude |Δpower|.
 
-    Bobot didesain untuk mengkompensasi CORRELATED IMBALANCE:
-    data pada rod-tinggi + daya-tinggi jauh lebih banyak daripada
-    data pada rod-rendah + daya-rendah (terlihat dari EDA Bagian D).
+    Bobot didesain untuk mengkompensasi IMBALANCE pada distribusi Δpower:
+    ~55% sampel memiliki |Δpower| ≤ 0.1 kW (stabil / tidak berubah),
+    sedangkan momen transisi penting (rod diangkat/diturunkan) hanya
+    2-3% sampel. Tanpa weighting, model cenderung memprediksi Δpower=0.
 
-    Bobot dihitung secara OTOMATIS berdasarkan inverse frequency aktual
-    data training, lalu di-clip pada rasio maksimum WEIGHT_CAP:1.
+    Region magnitude |Δpower|:
+      stabil      (|Δ| ≤ 0.1 kW) : dominan   ~55% → bobot referensi 1.0
+      kecil    (0.1 – 0.5 kW)  : cukup sering ~34% → bobot proporsional
+      sedang   (0.5 – 2.0 kW)  : jarang     ~10% → bobot proporsional
+      besar    (2.0 – 10.0 kW) : sangat jarang ~2% → bobot tinggi
+      ekstrem       (> 10 kW)  : sangat langka  → bobot max (WEIGHT_CAP)
 
-    Region:
-      shutdown    ( 0– 5 kW)  : sangat jarang → bobot sangat tinggi
-      transisi    ( 5–40 kW)  : jarang        → bobot tinggi
-      mid_range   (40–80 kW)  : sedang        → bobot sedang
-      steady_state (80–100 kW): dominan       → bobot 1.0 (referensi)
-      above_100   (>100 kW)   : jarang        → bobot sedang
+    Bobot dihitung secara otomatis via inverse frequency, di-clip
+    pada WEIGHT_CAP:1 agar tidak terlalu ekstrem.
     """
-    WEIGHT_CAP = 10.0   # rasio bobot maksimum agar tidak terlalu ekstrem
+    WEIGHT_CAP = 10.0
 
-    n_total = len(y_train_unscaled)
+    n_total  = len(y_train_unscaled)
+    abs_delta = np.abs(y_train_unscaled)
+
     regions = [
-        ("shutdown    ( 0– 5 kW)",  y_train_unscaled <=  5),
-        ("transisi    ( 5–40 kW)",  (y_train_unscaled >  5) & (y_train_unscaled <= 40)),
-        ("mid_range   (40–80 kW)",  (y_train_unscaled > 40) & (y_train_unscaled <= 80)),
-        ("steady_state(80–100 kW)", (y_train_unscaled > 80) & (y_train_unscaled <= 100)),
-        ("above_100   (>100 kW)",   y_train_unscaled > 100),
+        ("stabil     |Δ| ≤ 0.1 kW",  abs_delta <= 0.1),
+        ("kecil   0.1–0.5 kW",       (abs_delta >  0.1) & (abs_delta <= 0.5)),
+        ("sedang  0.5–2.0 kW",       (abs_delta >  0.5) & (abs_delta <= 2.0)),
+        ("besar   2.0–10.0 kW",      (abs_delta >  2.0) & (abs_delta <= 10.0)),
+        ("ekstrem      > 10 kW",      abs_delta >  10.0),
     ]
 
-    # Hitung frekuensi setiap region
-    counts = {label: mask.sum() for label, mask in regions}
-    ref_count = counts["steady_state(80–100 kW)"]
+    # Hitung frekuensi per region
+    counts = {label: int(mask.sum()) for label, mask in regions}
+
+    # Referensi = region paling dominan (stabil)
+    ref_label = "stabil     |Δ| ≤ 0.1 kW"
+    ref_count = counts[ref_label]
     if ref_count == 0:
         ref_count = max(counts.values())
 
-    # Inverse frequency weight, dinormalisasi ke steady_state = 1.0
     weights = np.ones(n_total, dtype=float)
-    logger.info("Sample weights per power region:")
-    logger.info("  %-28s %8s  %8s  %8s", "Region", "Count", "Freq%", "Weight")
+    logger.info("Sample weights per |Δpower| region:")
+    logger.info("  %-30s %8s  %8s  %8s", "Region", "Count", "Freq%", "Weight")
     for label, mask in regions:
         count = counts[label]
         if count == 0:
-            logger.info("  %-28s %8d  %7.2f%%  %8s", label, 0, 0.0, "(skip)")
+            logger.info("  %-30s %8d  %7.2f%%  %8s", label, 0, 0.0, "(skip)")
             continue
-        raw_weight = ref_count / count
+        raw_weight    = ref_count / count
         clipped_weight = float(min(raw_weight, WEIGHT_CAP))
         weights[mask] = clipped_weight
         freq_pct = count / n_total * 100
-        logger.info("  %-28s %8d  %7.2f%%  %8.2f", label, count, freq_pct, clipped_weight)
+        logger.info("  %-30s %8d  %7.2f%%  %8.2f", label, count, freq_pct, clipped_weight)
 
     return weights
 
