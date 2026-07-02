@@ -217,16 +217,22 @@ def predict_multi_step(
 ) -> np.ndarray:
     """Memprediksi daya ke depan secara autoregresif berdasarkan skenario rod.
 
-    Model memprediksi Δpower per step; fungsi ini mengakumulasi delta
-    untuk menghasilkan prediksi daya absolut (kW) yang ditampilkan di grafik.
+    Model memprediksi Δlog-power per step; fungsi ini mengakumulasi delta
+    untuk menghasilkan prediksi daya absolut (kW).
 
     Args:
         model: Model LSTM terlatih.
-        initial_sequence: Sequence awal shape (seq_len, 5) — nilai RAW (belum di-scale).
-        scenario_data: Array data masa depan shape (n_steps, 4).
-                       Kolom: [comp_rod, reg_rod, delta_comp, delta_reg].
+        initial_sequence: Sequence awal shape (seq_len, 7) — nilai RAW (belum di-scale).
+                          Kolom: [comp_rod, reg_rod, delta_comp, delta_reg,
+                                  react_comp, react_reg, power_lag]
+        scenario_data: Array data masa depan shape (n_steps, 6).
+                       Kolom: [comp_rod, reg_rod, delta_comp, delta_reg,
+                               react_comp, react_reg]
+                       Tip: gunakan np.tile(initial_sequence[-1, :6], (N_STEPS, 1))
+                       untuk skenario rod konstan.
         scalers: Dict berisi scaler.
         initial_power_kw: Daya absolut pada akhir initial_sequence (kW).
+                          Jika None, diambil dari kolom terakhir initial_sequence.
 
     Returns:
         Array daya absolut (kW) sepanjang len(scenario_data).
@@ -236,31 +242,38 @@ def predict_multi_step(
 
     current_sequence = initial_sequence.copy()
     if initial_power_kw is None:
-        initial_power_kw = current_sequence[-1, -1]
+        initial_power_kw = float(current_sequence[-1, -1])
     current_power_kw = float(initial_power_kw)
 
     for t in range(n_steps):
-        # 1. Siapkan input (scale)
+        # 1. Siapkan input (scale) — shape (seq_len, 7)
         input_seq = prepare_input_sequence(current_sequence, scalers, SEQUENCE_LENGTH)
 
-        # 2. Prediksi Δpower
-        delta_power = predict_next_delta_power(model, input_seq, scalers)
+        # 2. Prediksi Δlog-power
+        delta_log_power = predict_next_delta_power(model, input_seq, scalers)
 
-        # 3. Rekonstruksi ke absolute power dengan clamp
-        current_power_kw = reconstruct_absolute_power(current_power_kw, delta_power)
+        # 3. Rekonstruksi ke absolute power
+        current_power_kw = reconstruct_absolute_power(current_power_kw, delta_log_power)
         abs_predictions.append(current_power_kw)
 
-        # 4. Update sequence untuk step berikutnya (t+1)
+        # 4. Update sequence untuk step berikutnya
         if t < n_steps - 1:
-            # skenario data hanya butuh 4 kolom awal: comp_rod, reg_rod, delta_comp, delta_reg
-            next_rod_features = scenario_data[t + 1][:4]  
-            comp_rod, reg_rod, delta_comp, delta_reg = next_rod_features
+            # Ambil 6 kolom fitur dari skenario berikutnya
+            next_rod = scenario_data[t + 1][:6]
+            comp_rod, reg_rod, delta_comp, delta_reg = next_rod[0], next_rod[1], next_rod[2], next_rod[3]
+            # Hitung ulang reactivity proxy dengan power terkini
             react_comp = delta_comp * current_power_kw
-            react_reg  = delta_reg * current_power_kw
-            next_row = np.array([comp_rod, reg_rod, delta_comp, delta_reg, react_comp, react_reg, current_power_kw])
+            react_reg  = delta_reg  * current_power_kw
+            next_row = np.array([
+                comp_rod, reg_rod,
+                delta_comp, delta_reg,
+                react_comp, react_reg,
+                current_power_kw,
+            ])
             current_sequence = np.vstack([current_sequence[1:], next_row])
 
     return np.asarray(abs_predictions, dtype=float)
+
 
 
 # ---------------------------------------------------------------------------

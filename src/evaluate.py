@@ -361,44 +361,74 @@ def evaluate_single_session(
     
     input_cols = FEATURE_COLS + [TARGET_COL]
     data_raw = df_sesi[input_cols].to_numpy(dtype=float)
+
+    # ── Scale fitur untuk X (PERSIS seperti apply_global_scaling di preprocessing) ──
+    # Kolom power_lag (kolom terakhir) di-scale dengan power_lag_scaler untuk INPUT model.
+    # CATATAN: kolom terakhir TIDAK di-scale dengan target_scaler di sini,
+    #          karena target_scaler digunakan untuk Δlog-power (y), BUKAN power absolut.
     data_scaled = data_raw.copy()
-
-    data_scaled[:, IDX_ROD_COLS] = scalers["rod"].transform(data_raw[:, IDX_ROD_COLS])
-    data_scaled[:, IDX_DELTA_COLS] = scalers["delta"].transform(data_raw[:, IDX_DELTA_COLS])
-    data_scaled[:, IDX_REACT_COLS] = scalers["react"].transform(data_raw[:, IDX_REACT_COLS])
+    data_scaled[:, IDX_ROD_COLS]      = scalers["rod"].transform(data_raw[:, IDX_ROD_COLS])
+    data_scaled[:, IDX_DELTA_COLS]    = scalers["delta"].transform(data_raw[:, IDX_DELTA_COLS])
+    data_scaled[:, IDX_REACT_COLS]    = scalers["react"].transform(data_raw[:, IDX_REACT_COLS])
     data_scaled[:, IDX_POWER_LAG_COL] = scalers["power_lag"].transform(data_raw[:, IDX_POWER_LAG_COL])
-    data_scaled[:, -1] = scalers["target"].transform(data_raw[:, -1].reshape(-1, 1)).reshape(-1)
+    # Kolom -1 (power_lag) di data_scaled kini sudah di-scale → siap jadi input X model
 
-    X_sesi, y_scaled = create_sequences_for_session(data_scaled, seq_len=SEQUENCE_LENGTH)
-    if len(X_sesi) == 0:
+    # ── Bangun X dan y SECARA TERPISAH (seperti pipeline training) ──────────────
+    n = len(data_raw)
+    n_seqs = n - SEQUENCE_LENGTH
+    if n_seqs <= 0:
         logger.error("Sesi terlalu pendek untuk sequence length yang diminta.")
         return
 
-    y_pred_scaled = model.predict(X_sesi, verbose=0)
-    y_actual_delta_log = scalers["target"].inverse_transform(y_scaled.reshape(-1, 1)).reshape(-1)
-    y_pred_delta_log = scalers["target"].inverse_transform(y_pred_scaled.reshape(-1, 1)).reshape(-1)
+    X_list, y_list = [], []
+    for i in range(n_seqs):
+        # X: fitur scaled (termasuk power_lag scaled di kolom terakhir)
+        X_list.append(data_scaled[i : i + SEQUENCE_LENGTH, :])
+        # y: Δlog dari RAW power kW — identik dengan cara training di preprocessing.py
+        p_t1 = float(data_raw[i + SEQUENCE_LENGTH,     -1])
+        p_t0 = float(data_raw[i + SEQUENCE_LENGTH - 1, -1])
+        y_list.append(np.log1p(max(p_t1, 0.0)) - np.log1p(max(p_t0, 0.0)))
 
-    # Rekonstruksi ke Absolute Power (kW)
-    # Target index dimulai dari SEQUENCE_LENGTH
-    true_power_kw = data_raw[SEQUENCE_LENGTH:, -1]
-    
-    # P_t = exp(log(1 + P_{t-1}) + delta_log) - 1
-    import numpy as np
-    log_last = np.log1p(data_raw[SEQUENCE_LENGTH - 1 : -1, -1])
-    pred_power_kw = np.expm1(log_last + y_pred_delta_log)
+    X_sesi          = np.array(X_list, dtype=np.float32)
+    y_delta_log_raw = np.array(y_list, dtype=np.float32)   # Δlog(power_kw) — belum di-scale
+
+    # Scale y dengan target_scaler (sama seperti training)
+    y_scaled = scalers["target"].transform(y_delta_log_raw.reshape(-1, 1)).reshape(-1)
+
+    # ── Prediksi ─────────────────────────────────────────────────────────────────
+    y_pred_scaled    = model.predict(X_sesi, verbose=0)
+    y_pred_delta_log = scalers["target"].inverse_transform(
+        y_pred_scaled.reshape(-1, 1)
+    ).reshape(-1)
+    y_true_delta_log = y_delta_log_raw   # sudah dalam satuan Δlog(kW), tidak perlu inverse
+
+    # ── Rekonstruksi ke Daya Absolut (kW) ────────────────────────────────────────
+    # P_pred = expm1(log1p(P_lag_raw) + Δlog_pred)
+    # P_true = daya terukur sesungguhnya (kolom terakhir data_raw)
+    power_lag_raw = data_raw[SEQUENCE_LENGTH - 1 : -1, -1]
+    log_last      = np.log1p(np.clip(power_lag_raw, 0.0, None))
+
+    pred_power_kw = np.clip(np.expm1(log_last + y_pred_delta_log), 0.0, 250.0)
+    true_power_kw = data_raw[SEQUENCE_LENGTH:, -1]   # ground truth = pengukuran nyata
 
     metrics = compute_metrics(y_true=true_power_kw, y_pred=pred_power_kw)
-    
+
     time_min = np.arange(len(true_power_kw)) * 2 / 60
-    
+
     plt.figure(figsize=(14, 4))
     plt.plot(time_min, true_power_kw, color="steelblue", linewidth=1.5, label="Aktual", zorder=2)
-    plt.plot(time_min, pred_power_kw, color="tomato", linewidth=1.2, linestyle="--", label="Prediksi (1-step)", alpha=0.85, zorder=3)
-    plt.title(f"Prediksi vs Aktual — Sesi: {session_id}\nRMSE={metrics['rmse']:.4f} kW | MAE={metrics['mae']:.4f} kW | R²={metrics['r2']:.6f}", fontsize=12)
+    plt.plot(time_min, pred_power_kw, color="tomato", linewidth=1.2, linestyle="--",
+             label="Prediksi (1-step)", alpha=0.85, zorder=3)
+    plt.title(
+        f"Prediksi vs Aktual — Sesi: {session_id}\n"
+        f"RMSE={metrics['rmse']:.4f} kW | MAE={metrics['mae']:.4f} kW | R²={metrics['r2']:.6f}",
+        fontsize=12,
+    )
     plt.xlabel("Waktu (menit)")
     plt.ylabel("Daya (kW)")
     plt.legend()
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
     plt.show()
+
 

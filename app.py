@@ -57,6 +57,11 @@ POWER_WARNING_THRESHOLD = 100.0
 POWER_ANOMALY_THRESHOLD = 150.0
 MAX_DELTA_PER_STEP = 2.0
 
+# File log histori lengkap — nama unik per sesi Streamlit
+# Disimpan di folder results/ agar tidak tercampur dengan data proyek
+LOG_DIR = Path("results/simulasi_logs")
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+
 # Load Statistik performa model secara dinamis
 import json
 try:
@@ -222,6 +227,11 @@ if "tick" not in st.session_state:
     st.session_state["rod_komp_history"] = []
     st.session_state["rod_peng_history"] = []
     st.session_state["input_buffer"]     = None
+    # Buat nama file log unik berdasarkan timestamp sesi ini
+    import datetime
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    st.session_state["log_file"] = str(LOG_DIR / f"histori_{ts}.csv")
+    st.session_state["log_initialized"] = False
 
 model, scalers = load_resources()
 if model is None: st.stop()
@@ -233,6 +243,11 @@ if st.session_state["input_buffer"] is None:
     st.session_state["power_history"]    = [float(initial_power)]
     st.session_state["rod_komp_history"] = [float(rod_komp)]
     st.session_state["rod_peng_history"] = [float(rod_peng)]
+    # Tulis header dan baris pertama ke file log
+    with open(st.session_state["log_file"], "w", encoding="utf-8") as f:
+        f.write("Timestep,Waktu (detik),Rod_Kompensasi (%),Rod_Pengatur (%),Daya (kW)\n")
+        f.write(f"0,0,{rod_komp},{rod_peng},{initial_power:.3f}\n")
+    st.session_state["log_initialized"] = True
 
 
 # ==============================================================================
@@ -242,12 +257,20 @@ if st.session_state["is_running"]:
     power_t1, new_buffer = predict_one_step(
         model, scalers, st.session_state["input_buffer"], rod_komp, rod_peng
     )
-    st.session_state["tick"]        += 1
+    tick = st.session_state["tick"] + 1
+    st.session_state["tick"]        = tick
     st.session_state["input_buffer"] = new_buffer
     st.session_state["power_history"].append(float(power_t1))
     st.session_state["rod_komp_history"].append(float(rod_komp))
     st.session_state["rod_peng_history"].append(float(rod_peng))
 
+    # ── Tulis baris baru ke file log di disk (append) ─────────────────────
+    # File ini menyimpan SEMUA data sejak awal, tidak terpotong oleh MAX_HISTORY_DISPLAY
+    if st.session_state.get("log_initialized"):
+        with open(st.session_state["log_file"], "a", encoding="utf-8") as f:
+            f.write(f"{tick},{tick * 2},{rod_komp},{rod_peng},{power_t1:.3f}\n")
+
+    # ── Batasi buffer tampilan grafik (performa) ───────────────────────────
     if len(st.session_state["power_history"]) > MAX_HISTORY_DISPLAY:
         st.session_state["power_history"]    = st.session_state["power_history"][-MAX_HISTORY_DISPLAY:]
         st.session_state["rod_komp_history"] = st.session_state["rod_komp_history"][-MAX_HISTORY_DISPLAY:]
@@ -367,15 +390,33 @@ with c_table:
 
 with c_download:
     st.write("### 💾 Ekspor Data")
-    df_history = pd.DataFrame({
-        "Timestep": list(range(len(st.session_state["power_history"]))),
-        "Waktu (detik)": [i * 2 for i in range(len(st.session_state["power_history"]))],
-        "Rod_Kompensasi (%)": st.session_state["rod_komp_history"],
-        "Rod_Pengatur (%)": st.session_state["rod_peng_history"],
-        "Daya (kW)": [round(float(p), 3) for p in st.session_state["power_history"]]
-    })
-    csv_data = df_history.to_csv(index=False).encode('utf-8')
-    st.download_button("📥 Unduh Histori CSV", data=csv_data, file_name="histori_simulasi_reaktor.csv", mime="text/csv", use_container_width=True)
+
+    # ── Baca dari file log di disk (bukan session_state yang terpotong) ───
+    log_file = st.session_state.get("log_file", "")
+    if log_file and Path(log_file).exists():
+        with open(log_file, "rb") as f:
+            csv_data = f.read()
+        n_rows = len(csv_data.decode().strip().split("\n")) - 1  # minus header
+        st.caption(f"📊 Total data tersimpan: **{n_rows} langkah** ({n_rows * 2} detik)")
+    else:
+        # Fallback ke session_state jika file belum ada
+        df_history = pd.DataFrame({
+            "Timestep"          : list(range(len(st.session_state["power_history"]))),
+            "Waktu (detik)"     : [i * 2 for i in range(len(st.session_state["power_history"]))],
+            "Rod_Kompensasi (%)" : st.session_state["rod_komp_history"],
+            "Rod_Pengatur (%)"  : st.session_state["rod_peng_history"],
+            "Daya (kW)"         : [round(float(p), 3) for p in st.session_state["power_history"]]
+        })
+        csv_data = df_history.to_csv(index=False).encode("utf-8")
+        st.caption(f"📊 Total data: **{len(st.session_state['power_history'])} langkah** (dari buffer tampilan)")
+
+    st.download_button(
+        "📥 Unduh Histori CSV",
+        data=csv_data,
+        file_name="histori_simulasi_reaktor.csv",
+        mime="text/csv",
+        use_container_width=True,
+    )
 
 # ==============================================================================
 # AUTO REFRESH
