@@ -10,9 +10,9 @@
 Proyek ini mengimplementasikan model Deep Learning berbasis arsitektur **Stacked LSTM** untuk memprediksi dinamika daya Reaktor Kartini (TRIGA Mark II) berdasarkan pergerakan tiga batang kendali (Safety, Compensation, Regulator).
 
 **Spesifikasi Teknis:**
-*   **Data Pipeline:** Data historis operasi di-resample ke interval **2 detik**. Sesi operasi dipecah berdasarkan gap waktu (30 menit) dengan mempertahankan konteks *zero-power* saat reaktor mulai menyala dan mati.
-*   **Feature Engineering:** Menggunakan *raw power* (kW) terskalakan (StandardScaler) dan posisi persentase batang kendali terskalakan (MinMaxScaler).
-*   **Sequence Construction:** Panjang *sliding window* **60 timestep** (120 detik) untuk memprediksi 1 langkah ke depan (t+1).
+*   **Data Pipeline:** Data historis operasi di-resample ke interval **2 detik**. Pemecahan Train/Val/Test menggunakan **GroupShuffleSplit** (berbasis *Session ID*) untuk mencegah *data leakage*, mempertahankan konteks *zero-power*.
+*   **Feature Engineering:** Menggunakan posisi batang kendali (MinMaxScaler), *power lag* (StandardScaler), fitur laju perubahan ($\Delta$ rod), serta fitur interaksi fisika (`reactivity_proxy` = $\Delta$ rod $\times$ power) untuk memodelkan kinetika reaktor.
+*   **Sequence Construction:** Panjang *sliding window* **90 timestep** (180 detik) untuk memprediksi $\Delta$ daya 1 langkah ke depan (t+1).
 *   **Arsitektur Model:** `LSTM(64) -> LayerNorm -> Dropout(0.2) -> LSTM(32) -> LayerNorm -> Dropout(0.2) -> Dense(1)`. Total ~52.6K trainable parameters.
 *   **Training:** Huber Loss, Adam Optimizer, dengan callback `EarlyStopping` dan `ReduceLROnPlateau`.
 

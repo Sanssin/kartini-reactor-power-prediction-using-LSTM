@@ -86,12 +86,12 @@ dan evaluasi metrik tambahan.
 
 ```python
 # Variabel & fungsi → snake_case
-sequence_length = 60
+sequence_length = 90
 def build_lstm_model(input_shape, units):
 
 # Konstanta → UPPER_SNAKE_CASE
 RANDOM_SEED = 42
-SEQUENCE_LENGTH = 60
+SEQUENCE_LENGTH = 90
 TEST_SIZE = 0.2
 
 # Kelas → PascalCase
@@ -174,10 +174,12 @@ Contoh arsitektur dasar:
 ```python
 model = Sequential([
     LSTM(units=64, return_sequences=True, input_shape=input_shape),
+    LayerNormalization(),
     Dropout(0.2),
     LSTM(units=32, return_sequences=False),
+    LayerNormalization(),
     Dropout(0.2),
-    Dense(1)  # prediksi satu nilai daya
+    Dense(1)  # prediksi perubahan daya (Delta power)
 ])
 ```
 

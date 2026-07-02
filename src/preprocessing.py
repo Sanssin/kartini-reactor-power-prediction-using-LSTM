@@ -15,6 +15,7 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import MinMaxScaler, StandardScaler
+from sklearn.model_selection import GroupShuffleSplit
 
 from runtime_env import (
     BASE_DIR,
@@ -34,6 +35,7 @@ from runtime_env import (
 
 TARGET_SCALER_PATH     = PROCESSED_DIR / "target_scaler.pkl"
 POWER_LAG_SCALER_PATH  = PROCESSED_DIR / "power_lag_scaler.pkl"
+REACT_SCALER_PATH      = PROCESSED_DIR / "react_scaler.pkl"
 POWER_SEED_PATH        = PROCESSED_DIR / "power_seed.npy"
 
 TARGET_COL  = "power_np1000_kw"
@@ -77,6 +79,8 @@ FEATURE_COLS = [
     "regulator_rod_pct",
     "delta_comp_rod",
     "delta_reg_rod",
+    "reactivity_proxy_comp",
+    "reactivity_proxy_reg",
 ]
 
 RAW_LOAD_COLS = [
@@ -92,7 +96,8 @@ RAW_LOAD_COLS = [
 # Layout kolom X: [comp_rod(0), reg_rod(1), delta_comp(2), delta_reg(3), power_lag(4)]
 IDX_ROD_COLS      = [0, 1]  # comp_rod, reg_rod
 IDX_DELTA_COLS    = [2, 3]  # delta_comp_rod, delta_reg_rod
-IDX_POWER_LAG_COL = [4]     # power_lag (daya absolut pada timestep t, input ke model)
+IDX_REACT_COLS    = [4, 5]  # reactivity_proxy
+IDX_POWER_LAG_COL = [6]     # power_lag
 # Target y: Δpower (power_t+1 - power_t) — bukan absolute power
 # Target selalu di-scale dengan target_scaler secara terpisah
 
@@ -383,21 +388,29 @@ def compute_delta_features(df: pd.DataFrame) -> pd.DataFrame:
     Menghitung fitur delta rod (laju perubahan) per sesi.
     Delta dihitung sebagai selisih 1 langkah (2 detik pada sampling 2s).
     Nilai di-clip ke [-DELTA_CLIP_BOUND, DELTA_CLIP_BOUND] sebelum scaling.
-    Baris pertama setiap sesi akan bernilai 0 (tidak ada riwayat sebelumnya).
     """
-    df = df.copy()
+    # Transformasi S-Curve (Sinus Kuadrat) untuk posisi batang kendali.
+    # Mensimulasikan bentuk kurva Rod Worth yang puncaknya di tengah teras (50%).
+    # Transformasi ini harus IDENTIK antara preprocessing (training) dan inference (app.py).
+    df["compensation_rod_pct"] = np.sin((df["compensation_rod_pct"] / 100.0) * (np.pi / 2)) ** 2
+    df["regulator_rod_pct"] = np.sin((df["regulator_rod_pct"] / 100.0) * (np.pi / 2)) ** 2
+
+    # 2. Hitung laju perubahan rod (efektif)
     df["delta_comp_rod"] = (
         df.groupby(SESSION_COL)["compensation_rod_pct"]
         .diff(periods=1)
         .fillna(0)
-        .clip(-DELTA_CLIP_BOUND, DELTA_CLIP_BOUND)
     )
     df["delta_reg_rod"] = (
         df.groupby(SESSION_COL)["regulator_rod_pct"]
         .diff(periods=1)
         .fillna(0)
-        .clip(-DELTA_CLIP_BOUND, DELTA_CLIP_BOUND)
     )
+    
+    # 2. Fitur Interaksi Fisika Dasar
+    df["reactivity_proxy_comp"] = df["delta_comp_rod"] * df["power_np1000_kw"]
+    df["reactivity_proxy_reg"]  = df["delta_reg_rod"] * df["power_np1000_kw"]
+    
     return df
 
 
@@ -449,13 +462,14 @@ def create_sequences_for_session(
     X, y = [], []
     for index in range(n_timesteps - seq_len):
         sequence  = data[index : index + seq_len, :]       # (seq_len, 5)
-        # Δpower = power pada t+seq_len dikurangi power pada t+seq_len-1
-        delta_power = (
-            float(data[index + seq_len, -1])
-            - float(data[index + seq_len - 1, -1])
-        )
+        # Target Logaritmik: Δlog(P) = log(1 + P_t) - log(1 + P_{t-1})
+        p_t1 = float(data[index + seq_len, -1])
+        p_t0 = float(data[index + seq_len - 1, -1])
+        import numpy as np
+        delta_log_power = np.log1p(p_t1) - np.log1p(p_t0)
+        
         X.append(sequence)
-        y.append(delta_power)
+        y.append(delta_log_power)
 
     return np.asarray(X, dtype=np.float32), np.asarray(y, dtype=np.float32)
 
@@ -463,7 +477,7 @@ def create_sequences_for_session(
 def create_all_sequences(
     df: pd.DataFrame,
     seq_len: int = SEQUENCE_LENGTH,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Membuat sequences dari seluruh sesi operasi secara terpisah lalu digabungkan.
 
     Setiap sesi diproses secara independen dengan create_sequences_for_session()
@@ -481,6 +495,7 @@ def create_all_sequences(
     """
     all_X: list[np.ndarray] = []
     all_y: list[np.ndarray] = []
+    all_groups: list[np.ndarray] = []
     input_cols = FEATURE_COLS + [TARGET_COL]
 
     for session_id, group in df.groupby(SESSION_COL):
@@ -491,16 +506,19 @@ def create_all_sequences(
             continue
         all_X.append(X_session)
         all_y.append(y_session)
+        # Tambahkan metadata session_id ke list groups
+        all_groups.append(np.full(len(X_session), session_id, dtype=object))
 
     if not all_X:
         raise ValueError("Tidak ada sequence yang berhasil dibuat dari data yang tersedia.")
 
     X_all = np.concatenate(all_X, axis=0)
     y_all = np.concatenate(all_y, axis=0)
-    del all_X, all_y
+    groups_all = np.concatenate(all_groups, axis=0)
+    del all_X, all_y, all_groups
 
-    logger.info("Total sequence dibuat: X=%s, y=%s", X_all.shape, y_all.shape)
-    return X_all, y_all
+    logger.info("Total sequence dibuat: X=%s, y=%s, groups=%s", X_all.shape, y_all.shape, groups_all.shape)
+    return X_all, y_all, groups_all
 
 
 # ---------------------------------------------------------------------------
@@ -510,54 +528,41 @@ def create_all_sequences(
 def split_data(
     X: np.ndarray,
     y: np.ndarray,
+    groups: np.ndarray,
     test_size: float = TEST_SIZE,
     val_size: float  = VAL_SIZE,
 ) -> dict[str, np.ndarray]:
-    """Membagi data menjadi set training, validasi, dan test secara berurutan.
-
-    Split dilakukan TANPA SHUFFLE untuk menjaga urutan temporal. Data awal
-    menjadi training, tengah validasi, dan akhir test — mencerminkan skenario
-    prediksi nyata (model dilatih pada data lama, diuji pada data baru).
-
-    Args:
-        X: Array input sequences, shape (n_samples, seq_len, n_features).
-        y: Array target, shape (n_samples,).
-        test_size: Proporsi data test dari total (default 0.2 = 20%).
-        val_size: Proporsi data validasi dari total (default 0.1 = 10%).
-
-    Returns:
-        Dict dengan keys: 'X_train', 'X_val', 'X_test', 'y_train', 'y_val', 'y_test'.
-    """
+    """Membagi data berdasarkan session_id secara acak untuk mencegah data leakage."""
     n_samples = len(X)
     if n_samples == 0:
         raise ValueError("X kosong, tidak bisa melakukan split.")
 
-    n_test = int(n_samples * test_size)
-    n_val = int(n_samples * val_size)
-    n_train = n_samples - n_val - n_test
-
-    if n_train <= 0:
-        raise ValueError("Jumlah sampel terlalu kecil untuk membentuk train/val/test split.")
-
-    X_train, y_train = X[:n_train], y[:n_train]
-    X_val, y_val = X[n_train : n_train + n_val], y[n_train : n_train + n_val]
-    X_test, y_test = X[n_train + n_val :], y[n_train + n_val :]
-
+    gss_test = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=RANDOM_SEED)
+    train_val_idx, test_idx = next(gss_test.split(X, y, groups))
+    
+    X_train_val = X[train_val_idx]
+    y_train_val = y[train_val_idx]
+    groups_train_val = groups[train_val_idx]
+    
+    val_fraction = val_size / (1.0 - test_size)
+    gss_val = GroupShuffleSplit(n_splits=1, test_size=val_fraction, random_state=RANDOM_SEED)
+    train_idx, val_idx = next(gss_val.split(X_train_val, y_train_val, groups_train_val))
+    
     logger.info(
-        "Split data: train=%s, val=%s, test=%s (total=%s)",
-        len(X_train),
-        len(X_val),
-        len(X_test),
+        "Split data (GroupShuffle): train=%s, val=%s, test=%s (total=%s)",
+        len(train_idx),
+        len(val_idx),
+        len(test_idx),
         n_samples,
     )
 
     return {
-        "X_train": X_train,
-        "X_val": X_val,
-        "X_test": X_test,
-        "y_train": y_train,
-        "y_val": y_val,
-        "y_test": y_test,
+        "X_train": X_train_val[train_idx],
+        "X_val": X_train_val[val_idx],
+        "X_test": X[test_idx],
+        "y_train": y_train_val[train_idx],
+        "y_val": y_train_val[val_idx],
+        "y_test": y[test_idx],
     }
 
 
@@ -600,6 +605,11 @@ def fit_global_scalers(
     power_lag_scaler = StandardScaler()
     power_lag_scaler.fit(power_lag_data)
 
+    # Reactivity scaler
+    react_data = X_train[:, :, IDX_REACT_COLS].reshape(n_samples, len(IDX_REACT_COLS))
+    react_scaler = StandardScaler()
+    react_scaler.fit(react_data)
+
     # Target scaler: StandardScaler fit dari Δpower di y_train
     # y_train berisi nilai Δpower mentah (kW) — bukan absolute power
     target_scaler = StandardScaler()
@@ -621,6 +631,7 @@ def fit_global_scalers(
     return {
         "rod":       rod_scaler,
         "delta":     delta_scaler,
+        "react":     react_scaler,
         "power_lag": power_lag_scaler,
         "target":    target_scaler,
     }
@@ -652,11 +663,8 @@ def apply_global_scaling(
 
         X_2d[:, IDX_ROD_COLS]      = rod_scaler.transform(X_2d[:, IDX_ROD_COLS])
         X_2d[:, IDX_DELTA_COLS]    = delta_scaler.transform(X_2d[:, IDX_DELTA_COLS])
-        # IDX_POWER_LAG_COL = [4] → X_2d[:, [4]] shape (n, 1)
-        # transform langsung tanpa reshape tambahan karena shape sudah (n, 1)
-        X_2d[:, IDX_POWER_LAG_COL] = power_lag_scaler.transform(
-            X_2d[:, IDX_POWER_LAG_COL]
-        )
+        X_2d[:, IDX_REACT_COLS]    = scalers["react"].transform(X_2d[:, IDX_REACT_COLS])
+        X_2d[:, IDX_POWER_LAG_COL] = power_lag_scaler.transform(X_2d[:, IDX_POWER_LAG_COL])
 
         scaled_splits[x_key] = X_2d.reshape(n, t, f)
 
@@ -729,8 +737,8 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
     logger.info("Fitur delta rod berhasil ditambahkan. Kolom sekarang: %s", df.columns.tolist())
     # TODO: pastikan fuel_temp_c sudah tersedia dari merge_dataset.py
     
-    X, y = create_all_sequences(df, seq_len=SEQUENCE_LENGTH)
-    splits = split_data(X, y)
+    X, y, groups = create_all_sequences(df, seq_len=SEQUENCE_LENGTH)
+    splits = split_data(X, y, groups)
     
     # Simpan power_seed (raw, belum di-scale) sebelum scaling
     # Digunakan sebagai buffer awal Streamlit agar konteks historis realistis
@@ -749,6 +757,7 @@ def run_preprocessing_pipeline(merged_filepath: str | Path) -> None:
     # Simpan semua scaler (3 scaler: rod, delta, power_lag, target)
     joblib.dump(scalers["rod"],       PROCESSED_DIR / "rod_scaler.pkl")
     joblib.dump(scalers["delta"],     PROCESSED_DIR / "delta_scaler.pkl")
+    joblib.dump(scalers["react"],     PROCESSED_DIR / "react_scaler.pkl")
     joblib.dump(scalers["power_lag"], PROCESSED_DIR / "power_lag_scaler.pkl")
     joblib.dump(scalers["target"],    PROCESSED_DIR / "target_scaler.pkl")
     logger.info("Scaler (rod, delta, power_lag, target) berhasil disimpan.")

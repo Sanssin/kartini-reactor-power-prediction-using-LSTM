@@ -164,7 +164,8 @@ Rekomendasi saya: [pilihan] karena [alasan]
 | Istilah          | Penjelasan                                                   |
 |------------------|--------------------------------------------------------------|
 | LSTM             | Long Short-Term Memory — jenis RNN untuk data sequential     |
-| Sequence length  | Jumlah timestep input untuk satu prediksi (default: 60)      |
+| Sequence length  | Jumlah timestep input untuk satu prediksi (default: 90)      |
+| GroupShuffleSplit| Splitting data harus berbasis sesi, bukan baris (mencegah leakage)|
 | Sliding window   | Teknik membuat sequences dari data time series               |
 | Scaler           | Objek normalisasi data (MinMaxScaler dari sklearn)           |
 | Inverse transform| Mengembalikan data normalized ke satuan asli (kW)            |
