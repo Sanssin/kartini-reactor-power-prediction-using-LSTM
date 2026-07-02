@@ -1,20 +1,20 @@
 {
     "counts": {
-        "transisi": 157407,
-        "mid_range": 121317,
-        "steady_state": 283431,
-        "above_100": 191290
+        "transisi": 158892,
+        "mid_range": 121379,
+        "steady_state": 288968,
+        "above_100": 192361
     },
     "pcts": {
-        "transisi": 20.891637743962733,
-        "mid_range": 16.101639801179914,
-        "steady_state": 37.618007950148986,
-        "above_100": 25.38871450470837
+        "transisi": 20.862920168067227,
+        "mid_range": 15.93736869747899,
+        "steady_state": 37.9422268907563,
+        "above_100": 25.25748424369748
     },
     "recommended_weights": {
-        "transisi": 1.8006251310297507,
-        "mid_range": 2.3362842800267067,
+        "transisi": 1.8186441104649702,
+        "mid_range": 2.3807083597656926,
         "steady_state": 1.0,
-        "above_100": 1.4816822625333266
+        "above_100": 1.502217185396208
     }
 }

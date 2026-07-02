@@ -1,12 +1,12 @@
 {
   "metadata": {
-    "tanggal_eksplorasi": "2026-05-08 10:22:02",
-    "file_sumber": "/home/puket/kartini-reactor-power-prediction-using-LSTM/data/processed/merged_kartini.csv",
-    "total_baris": 786859,
-    "total_kolom": 6,
-    "total_sesi": 320,
+    "tanggal_eksplorasi": "2026-07-02 19:09:03",
+    "file_sumber": "<PROJECT_ROOT>/data/processed/merged_kartini.csv",
+    "total_baris": 802818,
+    "total_kolom": 7,
+    "total_sesi": 325,
     "rentang_waktu_mulai": "2022-01-03 13:27:03.859000",
-    "rentang_waktu_selesai": "2026-05-05 12:31:17.574000",
+    "rentang_waktu_selesai": "2026-07-02 14:40:30.467000",
     "kolom_fitur": [
       "safety_rod_pct",
       "compensation_rod_pct",
@@ -15,13 +15,13 @@
     "kolom_target": "power_np1000_kw"
   },
   "sesi_operasi": {
-    "total_sesi": 320,
-    "durasi_menit_mean": 96.86,
-    "durasi_menit_median": 63.25,
+    "total_sesi": 325,
+    "durasi_menit_mean": 96.77,
+    "durasi_menit_median": 63.5,
     "durasi_menit_min": 5.3,
     "durasi_menit_max": 524.0,
-    "baris_per_sesi_mean": 2458.9,
-    "gap_antar_sesi_hari_mean": 4.89,
+    "baris_per_sesi_mean": 2470.2,
+    "gap_antar_sesi_hari_mean": 5.0,
     "gap_antar_sesi_hari_max": 49.78,
     "daya_max_tertinggi_kw": 110.256
   },
@@ -33,12 +33,12 @@
     "status": "bersih"
   },
   "interval_sampling": {
-    "mean_detik": 2.3645,
+    "mean_detik": 2.3515,
     "median_detik": 1.721,
-    "std_detik": 78.5301,
+    "std_detik": 77.7569,
     "min_detik": 1.628,
     "max_detik": 18510.891,
-    "gap_internal_gt10s": 731,
+    "gap_internal_gt10s": 733,
     "ada_gap_internal": true
   },
   "missing_values": {
@@ -63,49 +63,49 @@
   "target_daya": {
     "min_kw": 0.0,
     "max_kw": 110.256,
-    "mean_kw": 71.2517,
-    "median_kw": 98.616,
-    "std_kw": 40.8902,
+    "mean_kw": 71.4421,
+    "median_kw": 98.64,
+    "std_kw": 40.8515,
     "n_negatif_error_fisika": 0,
     "n_diatas_kapasitas_desain": 0,
-    "n_diatas_batas_ops_valid": 206754,
-    "n_zero_shutdown": 138383,
-    "n_beroperasi": 648476,
-    "pct_zero": 17.59,
+    "n_diatas_batas_ops_valid": 211239,
+    "n_zero_shutdown": 140826,
+    "n_beroperasi": 661992,
+    "pct_zero": 17.54,
     "batas_fisika_min_kw": 0,
     "batas_fisika_max_kw": 250,
     "batas_operasional_kw": 100
   },
   "delta_daya": {
-    "mean": 0.025736,
-    "std": 0.913905,
+    "mean": 0.025735,
+    "std": 0.908288,
     "min": -101.448,
     "max": 99.0,
     "median": 0.0,
     "p1_kw": -1.032,
     "p99_kw": 2.088,
-    "n_zero_delta": 183551,
-    "pct_zero_delta": 74.1,
+    "n_zero_delta": 186477,
+    "pct_zero_delta": 74.06,
     "frekuensi_perubahan": {
       "abs_gt_0.1_kw": {
-        "jumlah": 380608,
-        "persen": 48.3902
+        "jumlah": 390244,
+        "persen": 48.629
       },
       "abs_gt_0.5_kw": {
-        "jumlah": 89502,
-        "persen": 11.3792
+        "jumlah": 92401,
+        "persen": 11.5142
       },
       "abs_gt_1.0_kw": {
-        "jumlah": 25256,
-        "persen": 3.211
+        "jumlah": 25789,
+        "persen": 3.2136
       },
       "abs_gt_5.0_kw": {
-        "jumlah": 2339,
-        "persen": 0.2974
+        "jumlah": 2366,
+        "persen": 0.2948
       },
       "abs_gt_10.0_kw": {
         "jumlah": 191,
-        "persen": 0.0243
+        "persen": 0.0238
       }
     }
   },
@@ -126,41 +126,41 @@
     },
     "target_n_negatif_fisika": 0,
     "target_n_diatas_fisika": 0,
-    "iqr_Q1": 96.024,
+    "iqr_Q1": 96.336,
     "iqr_Q3": 100.248,
-    "iqr_lower_bound": 89.688,
-    "iqr_upper_bound": 106.584,
-    "n_outlier_statistik": 152162,
-    "pct_outlier_statistik": 23.4646
+    "iqr_lower_bound": 90.468,
+    "iqr_upper_bound": 106.116,
+    "n_outlier_statistik": 153710,
+    "pct_outlier_statistik": 23.2193
   },
   "stasionaritas_adf": {
     "n_sesi_diuji": 5,
-    "n_stasioner": 3,
+    "n_stasioner": 2,
     "detail_per_sesi": [
-      {
-        "session": "2024_09_05",
-        "p_value": 0.0,
-        "stasioner": true
-      },
-      {
-        "session": "2024_11_22",
-        "p_value": 0.779763,
-        "stasioner": false
-      },
-      {
-        "session": "2023_05_05",
-        "p_value": 0.096139,
-        "stasioner": false
-      },
       {
         "session": "2022_05_31",
         "p_value": 1.7e-05,
         "stasioner": true
       },
       {
-        "session": "2022_02_22",
-        "p_value": 0.01851,
+        "session": "2024_05_14",
+        "p_value": 0.410928,
+        "stasioner": false
+      },
+      {
+        "session": "2024_10_03",
+        "p_value": 0.202794,
+        "stasioner": false
+      },
+      {
+        "session": "2023_02_24",
+        "p_value": 0.047151,
         "stasioner": true
+      },
+      {
+        "session": "2024_08_12",
+        "p_value": 0.527505,
+        "stasioner": false
       }
     ]
   },
@@ -185,27 +185,27 @@
     "rekomendasi_sequence_length_min": 0
   },
   "zero_power_pattern": {
-    "prefix_mean_baris": 292.86,
-    "prefix_median_baris": 155.5,
+    "prefix_mean_baris": 291.28,
+    "prefix_median_baris": 156.0,
     "prefix_max_baris": 2372,
-    "suffix_mean_baris": 63.9,
+    "suffix_mean_baris": 62.92,
     "suffix_median_baris": 0.0,
     "suffix_max_baris": 2121,
-    "n_sesi_ada_zero_prefix": 289,
+    "n_sesi_ada_zero_prefix": 294,
     "n_sesi_ada_zero_suffix": 28,
-    "n_sesi_zero_di_tengah": 71,
-    "rekomendasi_potong_prefix_baris": 155,
+    "n_sesi_zero_di_tengah": 72,
+    "rekomendasi_potong_prefix_baris": 156,
     "rekomendasi_potong_suffix_baris": 0
   },
   "filter_sesi": {
     "sequence_length_kandidat": 0,
     "n_steps_kandidat": 10,
     "min_baris_dibutuhkan": 10,
-    "total_sesi": 320,
-    "n_sesi_layak": 316,
+    "total_sesi": 325,
+    "n_sesi_layak": 321,
     "n_sesi_gugur": 4,
-    "pct_sesi_layak": 98.75,
-    "path_eligible_sessions": "/home/puket/kartini-reactor-power-prediction-using-LSTM/results/eda_eligible_sessions.csv"
+    "pct_sesi_layak": 98.77,
+    "path_eligible_sessions": "<PROJECT_ROOT>/results/eda_eligible_sessions.csv"
   },
   "fase_b_hyperparameter": {
     "SEQUENCE_LENGTH": 60,
@@ -216,10 +216,10 @@
     "basis_sequence_length": "ACF/PACF Δdaya tersampling (Fase B.4)"
   },
   "fase_b_filter_sesi": {
-    "total_subsesi": 354,
-    "n_subsesi_layak": 344,
+    "total_subsesi": 359,
+    "n_subsesi_layak": 349,
     "n_subsesi_gugur": 10,
-    "pct_layak": 97.18,
+    "pct_layak": 97.21,
     "min_rows_resampled": 63,
     "basis_filter": "n_rows_resampled (bukan n_rows_active mentah)"
   }
