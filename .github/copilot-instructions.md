@@ -46,9 +46,10 @@ def create_sequences(data: np.ndarray, seq_len: int) -> tuple[np.ndarray, np.nda
 - **Reactor type:** TRIGA Mark II, nominal power 100 kW
 - **Valid power range:** 0 kW (shutdown) to ~100 kW (full power)
 - **Possible input features:** control rod position, neutron flux,
-  coolant temperature, fuel temperature, elapsed operation time
+  coolant temperature, elapsed operation time
+  (fuel temperature has been removed as a feature)
 - **Prediction type:** univariate or multivariate time series regression
-- **Sequence length (default):** 60 timesteps
+- **Sequence length (default):** 90 timesteps
 
 > Always ensure predicted values are physically plausible (0–100 kW range).
 > Negative predictions or values above nominal = model or preprocessing issue.
@@ -67,7 +68,11 @@ data/raw/ → preprocessing.py → data/splits/
                                  evaluate.py → results/
                                      ↓
                                  predict.py
+                                     ↓
+                                 runtime_env.py
 ```
+
+- **`app.py`** — Streamlit simulator for interactive power prediction
 
 ---
 
@@ -77,7 +82,7 @@ data/raw/ → preprocessing.py → data/splits/
 
 ```python
 # Standard sequence creation pattern for this project
-def create_sequences(data, seq_len=60):
+def create_sequences(data, seq_len=90):
     X, y = [], []
     for i in range(len(data) - seq_len):
         X.append(data[i:i + seq_len])
@@ -89,17 +94,20 @@ def create_sequences(data, seq_len=60):
 
 ```python
 # Standard LSTM architecture pattern for this project
+# Architecture: LSTM(128)->LayerNorm->Dropout(0.1)->LSTM(64)->LayerNorm->Dropout(0.1)->Dense(1)
 from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import LSTM, Dense, Dropout
+from tensorflow.keras.layers import LSTM, Dense, Dropout, LayerNormalization
 
-def build_lstm_model(input_shape, lstm_units=[64, 32], dropout_rate=0.2):
+def build_lstm_model(input_shape, lstm_units=[128, 64], dropout_rate=0.1):
     model = Sequential()
     for i, units in enumerate(lstm_units):
         return_seq = (i < len(lstm_units) - 1)
         model.add(LSTM(units, return_sequences=return_seq,
                        input_shape=input_shape if i == 0 else None))
+        model.add(LayerNormalization())
         model.add(Dropout(dropout_rate))
     model.add(Dense(1))
+    model.compile(optimizer='adam', loss='mse')
     return model
 ```
 

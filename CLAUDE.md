@@ -35,8 +35,10 @@ reaktor-kartini-lstm/
 │   ├── model.py
 │   ├── train.py
 │   ├── evaluate.py
-│   └── predict.py
-├── models/             # File model tersimpan (.h5 / SavedModel)
+│   ├── predict.py
+│   └── runtime_env.py    # Konfigurasi runtime environment
+├── models/             # File model tersimpan (.keras / SavedModel)
+├── app.py              # Streamlit simulator untuk prediksi interaktif
 ├── results/            # Plot, metrik evaluasi, laporan output
 ├── requirements.txt
 ├── CLAUDE.md           # ← kamu sedang baca ini
@@ -50,7 +52,7 @@ reaktor-kartini-lstm/
   Semua transformasi harus menghasilkan file baru di `data/processed/`.
 - **`notebooks/`** hanya untuk eksplorasi. Kode final dipindahkan ke `src/`.
 - **`models/`** menyimpan checkpoint dan model final dengan versioning eksplisit
-  (misal: `lstm_v1_epoch50.h5`).
+  (misal: `lstm_v1_epoch50.keras`).
 - **`results/`** menyimpan semua artefak output: plot, JSON metrik, laporan.
 
 ---
@@ -124,7 +126,7 @@ data/raw/  →  preprocessing.py  →  data/splits/
                                          ↓
                                      train.py  (training loop)
                                          ↓
-                                    models/*.h5
+                                     models/*.keras
                                          ↓
                                     evaluate.py → results/
                                          ↓
@@ -170,17 +172,18 @@ def build_lstm_model(
 ) -> tf.keras.Model
 ```
 
-Contoh arsitektur dasar:
+Arsitektur saat ini (~119.5K trainable params):
 ```python
 model = Sequential([
-    LSTM(units=64, return_sequences=True, input_shape=input_shape),
+    LSTM(units=128, return_sequences=True, input_shape=input_shape),
     LayerNormalization(),
-    Dropout(0.2),
-    LSTM(units=32, return_sequences=False),
+    Dropout(0.1),
+    LSTM(units=64, return_sequences=False),
     LayerNormalization(),
-    Dropout(0.2),
+    Dropout(0.1),
     Dense(1)  # prediksi perubahan daya (Delta power)
 ])
+# Loss function: MSE (Mean Squared Error)
 ```
 
 ### `train.py`
@@ -206,6 +209,20 @@ Tanggung jawab:
 - Menerima input sequence baru
 - Mengembalikan prediksi dalam satuan asli
 
+### `runtime_env.py`
+
+Tanggung jawab:
+- Konfigurasi runtime environment (path, device, logging)
+- Deteksi otomatis GPU/CPU
+- Pengaturan environment variables untuk TensorFlow
+
+### `app.py` (root project)
+
+Tanggung jawab:
+- Antarmuka Streamlit untuk simulasi prediksi secara interaktif
+- Visualisasi real-time hasil prediksi model
+- Load model terlatih dari `models/`
+
 ---
 
 ## ⚛️ Konteks Domain Reaktor Kartini
@@ -220,8 +237,9 @@ secara fisika:
   - Posisi batang kendali (control rod position)
   - Fluks neutron (neutron flux)
   - Temperatur air pendingin (coolant temperature)
-  - Temperatur bahan bakar (fuel temperature)
   - Waktu operasi (timestamp / elapsed time)
+  - ~~Temperatur bahan bakar (fuel temperature)~~ — **dihapus dari model**
+    karena tidak tersedia secara konsisten dalam data historis
 - **Rentang nilai daya:** 0 kW (shutdown) hingga ~100 kW (daya penuh)
 - **Anomali yang perlu diwaspadai:** lonjakan daya mendadak (power spike),
   fluktuasi yang tidak wajar, tren penurunan/kenaikan tidak normal
@@ -248,7 +266,10 @@ python src/train.py
 python src/evaluate.py
 
 # Prediksi
-python src/predict.py --model models/lstm_v1.h5 --input data/splits/X_test.npy
+python src/predict.py --model models/lstm_v1.keras --input data/splits/X_test.npy
+
+# Jalankan Streamlit simulator
+streamlit run app.py
 
 # Jalankan Jupyter
 jupyter lab notebooks/
@@ -289,4 +310,4 @@ Untuk debugging, selalu sertakan:
 ---
 
 *Dokumen ini diperbarui seiring perkembangan project.*
-*Terakhir diperbarui: awal pengembangan*
+*Terakhir diperbarui: Juli 2026*

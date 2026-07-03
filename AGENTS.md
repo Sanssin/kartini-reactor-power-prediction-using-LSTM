@@ -16,7 +16,7 @@
 | Framework        | TensorFlow 2.x / Keras                                                |
 | Bahasa           | Python 3.9+                                                           |
 | Domain           | Fisika reaktor nuklir / Nuclear Engineering                           |
-| Status           | Tahap pengembangan awal (skripsi S1)                                  |
+| Status           | Tahap evaluasi & penulisan paper (skripsi S1)                         |
 
 ---
 
@@ -31,6 +31,7 @@
 - Menginstal library dari `requirements.txt` atau yang sesuai tech stack
 - Membuat visualisasi dan menyimpannya ke `results/`
 - Menyimpan model ke `models/` dengan nama yang informatif dan berversi
+- Menjalankan aplikasi Streamlit (`app.py`) untuk uji simulator
 
 ### ❌ Dilarang (Tanpa Konfirmasi Eksplisit Developer)
 
@@ -74,10 +75,9 @@ selama reaktor beroperasi. Kemungkinan kolom yang ada:
 |-----------------------|--------------|-------------------------------------|
 | timestamp             | datetime     | Waktu pencatatan                    |
 | daya / power          | kW           | Daya termal reaktor (TARGET)        |
-| posisi_batang_kendali | cm / %       | Posisi control rod                  |
+| posisi_batang_kendali | cm / %       | Posisi control rod (kompensasi & regulator) |
 | fluks_neutron         | n/cm²·s      | Neutron flux                        |
 | temp_pendingin        | °C           | Suhu air pendingin (coolant)        |
-| temp_bahan_bakar      | °C           | Suhu bahan bakar                    |
 
 > ⚠️ Nama kolom aktual tergantung file data yang tersedia di `data/raw/`.
 > Selalu inspeksi file data sebelum menulis kode preprocessing.
@@ -175,6 +175,9 @@ Rekomendasi saya: [pilihan] karena [alasan]
 | MAE              | Mean Absolute Error                                          |
 | MAPE             | Mean Absolute Percentage Error                               |
 | R²               | Koefisien determinasi (seberapa baik model fit data)         |
+| Re-balancing     | Teknik downsampling data steady-state untuk menyeimbangkan proporsi data transien |
+| Guardrail        | Batasan fisika yang diterapkan pada prediksi (misal: daya tidak boleh negatif)     |
+| Rod Worth        | Ukuran kemampuan batang kendali menyerap neutron pada posisi tertentu              |
 
 ---
 

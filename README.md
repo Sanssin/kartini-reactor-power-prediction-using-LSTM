@@ -7,47 +7,76 @@
 
 ## Deskripsi Proyek & Arsitektur Model
 
-Proyek ini mengimplementasikan model Deep Learning berbasis arsitektur **Stacked LSTM** untuk memprediksi dinamika daya Reaktor Kartini (TRIGA Mark II) berdasarkan pergerakan tiga batang kendali (Safety, Compensation, Regulator).
+Proyek ini mengimplementasikan model Deep Learning berbasis arsitektur **Stacked LSTM** untuk memprediksi dinamika daya Reaktor Kartini (TRIGA Mark II) berdasarkan pergerakan batang kendali (Compensation & Regulator).
 
 **Spesifikasi Teknis:**
 *   **Data Pipeline:** Data historis operasi di-resample ke interval **2 detik**. Pemecahan Train/Val/Test menggunakan **GroupShuffleSplit** (berbasis *Session ID*) untuk mencegah *data leakage*, mempertahankan konteks *zero-power*.
-*   **Feature Engineering:** Menggunakan posisi batang kendali (MinMaxScaler), *power lag* (StandardScaler), fitur laju perubahan ($\Delta$ rod), serta fitur interaksi fisika (`reactivity_proxy` = $\Delta$ rod $\times$ power) untuk memodelkan kinetika reaktor.
-*   **Sequence Construction:** Panjang *sliding window* **90 timestep** (180 detik) untuk memprediksi $\Delta$ daya 1 langkah ke depan (t+1).
-*   **Arsitektur Model:** `LSTM(64) -> LayerNorm -> Dropout(0.2) -> LSTM(32) -> LayerNorm -> Dropout(0.2) -> Dense(1)`. Total ~52.6K trainable parameters.
-*   **Training:** Huber Loss, Adam Optimizer, dengan callback `EarlyStopping` dan `ReduceLROnPlateau`.
+*   **Feature Engineering:** 7 input features per timestep — `compensation_rod_pct`, `regulator_rod_pct`, `delta_comp_rod`, `delta_reg_rod`, `reactivity_proxy_comp`, `reactivity_proxy_reg`, `power_lag`. Reactivity proxy dihitung sebagai $\sin^2(\text{rod}/100 \times \pi/2)$.
+*   **Sequence Construction:** Panjang *sliding window* **90 timestep** (180 detik / 3 menit) untuk memprediksi $\Delta$ daya 1 langkah ke depan (t+1).
+*   **Re-balancing:** Downsample *steady-state* region menjadi 10% untuk meningkatkan sensitivitas model terhadap perubahan daya (*transient*).
+*   **Arsitektur Model:** `LSTM(128) -> LayerNorm -> Dropout(0.1) -> LSTM(64) -> LayerNorm -> Dropout(0.1) -> Dense(1)`. Total ~119.5K trainable parameters. L2 regularization: 1e-4.
+*   **Training:** MSE Loss, Adam Optimizer, dengan callback `EarlyStopping` dan `ReduceLROnPlateau`.
 
-## Hasil Evaluasi Utama
+## Hasil Evaluasi Utama (LSTM Balanced)
 
-Model menunjukkan performa yang sangat presisi pada pengujian data uji (Test Set) dengan kemampuan memodelkan dinamika reaktor tanpa lag yang signifikan:
-*   **RMSE:** ~0.518 kW
-*   **MAE:** ~0.307 kW
-*   **MAPE:** ~0.533 %
-*   **R²:** ~0.999
+Model menunjukkan performa yang sangat presisi pada data uji (Test Set):
 
-Selain prediksi satu langkah ke depan (t+1), model juga mendukung **Autoregressive Multi-step Prediction** untuk skenario "What-If" simulasi operator (misalnya, proyeksi daya 10 menit ke depan akibat penarikan batang regulator).
+**Skala Absolut (Rekonstruksi Daya):**
+*   **RMSE:** 0.7133 kW
+*   **MAE:** 0.3604 kW
+*   **R²:** 0.99950
+
+**Skala Delta (Prediksi Perubahan):**
+*   **RMSE:** 0.02037
+*   **MAE:** 0.00638
+*   **R²:** 0.5375
+
+Selain prediksi satu langkah ke depan (t+1), model juga mendukung **Autoregressive Multi-step Prediction** untuk skenario "What-If" simulasi operator melalui *Streamlit Simulator*.
+
+## Perbandingan Model Baseline
+
+Proyek ini membandingkan 5 model untuk menentukan arsitektur terbaik:
+
+| Model | Tipe |
+|-------|------|
+| Linear Regression | Baseline statistik |
+| SimpleRNN | Recurrent sederhana |
+| GRU | Gated recurrent |
+| Random Forest | Ensemble tree-based |
+| **LSTM (Balanced)** | **Model utama** |
+
+Detail perbandingan tersedia di notebook `03_baseline_models.ipynb`.
 
 ## Struktur Project
 
 ```text
-reaktor-kartini-lstm/
+kartini-reactor-power-prediction-using-LSTM/
+├── app.py                    # Simulator interaktif Streamlit
 ├── data/
-│   ├── raw/          # Data mentah (read-only)
-│   ├── processed/    # Data setelah preprocessing (merged & scalers)
-│   └── splits/       # Array numpy train/val/test (.npy)
+│   ├── raw/                  # Data mentah (read-only)
+│   ├── processed/            # Data terproses & scaler (.pkl)
+│   └── splits/               # Array numpy train/val/test (.npy)
+├── docs/                     # Dokumentasi teknis
+│   ├── Pengembangan_Model_Masa_Depan.md
+│   ├── Rekomendasi_Data_Penelitian_Lanjutan.md
+│   ├── Ringkasan_Teknis_Project.md
+│   └── seq2seq_blueprint.md
+├── models/                   # Model tersimpan (.keras, .pkl)
 ├── notebooks/
 │   ├── 01_explorasi_data.ipynb
+│   ├── 02_modeling_neutron.ipynb
+│   ├── 03_baseline_models.ipynb
 │   └── merge_dataset.py
+├── results/                  # Plot, metrik JSON, training history
 ├── src/
-│   ├── preprocessing.py
-│   ├── model.py
-│   ├── train.py
-│   ├── evaluate.py
-│   ├── predict.py
-│   └── forecast_example.py  # Script simulasi prediksi multi-step
-├── models/           # Model tersimpan (.keras)
-├── results/          # Plot, JSON metrik, dan history evaluasi/EDA
-├── CLAUDE.md         # Instruksi untuk Claude Code
-├── AGENTS.md         # Instruksi umum AI agent
+│   ├── preprocessing.py      # Pipeline data & feature engineering
+│   ├── model.py              # Definisi arsitektur LSTM
+│   ├── train.py              # Pipeline pelatihan
+│   ├── evaluate.py           # Evaluasi & visualisasi
+│   ├── predict.py            # Inferensi & rekonstruksi daya
+│   └── runtime_env.py        # Konfigurasi runtime (path, GPU)
+├── AGENTS.md
+├── CLAUDE.md
 └── requirements.txt
 ```
 
@@ -56,20 +85,6 @@ reaktor-kartini-lstm/
 ```bash
 pip install -r requirements.txt
 ```
-
-## Menjalankan di Google Colab (GPU T4)
-
-- Runtime Colab dideteksi otomatis dengan `COLAB_GPU` (`os.environ`).
-- Base data Colab: `/content/drive/MyDrive/lstm/`
-- Mount point Drive: `/content/drive`
-- Model terbaik disimpan dalam format `.keras`.
-
-Setup cell notebook akan:
-1. Mount Google Drive
-2. Clone/pull repo `https://github.com/Sanssin/kartini-reactor-power-prediction-using-LSTM.git`
-3. Install dependency dari `requirements.txt`
-4. Menambahkan `src/` ke `sys.path`
-5. Membuat direktori data/model/results jika belum ada
 
 ## Penggunaan
 
@@ -89,6 +104,6 @@ python src/evaluate.py
 # 5. Prediksi / Inference
 python src/predict.py
 
-# 6. Simulasi Forecasting (Autoregressive 10 Menit)
-python src/forecast_example.py
+# 6. Menjalankan Simulator Interaktif
+streamlit run app.py
 ```
