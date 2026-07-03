@@ -525,6 +525,63 @@ def create_all_sequences(
 # 6. Split Data
 # ---------------------------------------------------------------------------
 
+def downsample_steady_state(
+    X: np.ndarray,
+    y: np.ndarray,
+    keep_fraction: float = 0.10,
+    random_seed: int = RANDOM_SEED,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Mengurangi jumlah sampel sekuens steady-state (diam) di training data.
+
+    Sekuens dianggap steady-state jika laju perubahan rod kompensasi dan pengatur
+    selama seluruh sekuens tersebut sangat kecil (delta < 0.001).
+
+    Args:
+        X: Array input sequence, shape (n_samples, seq_len, n_features).
+        y: Array target values, shape (n_samples,).
+        keep_fraction: Proporsi data steady-state yang ingin dipertahankan.
+        random_seed: Seed untuk random number generator.
+
+    Returns:
+        Tuple (X_balanced, y_balanced) dengan sekuens steady-state yang sudah dikurangi.
+    """
+    # Kolom delta_comp_rod di index 2, delta_reg_rod di index 3
+    max_deltas = np.max(np.abs(X[:, :, [2, 3]]), axis=(1, 2))
+
+    steady_mask = max_deltas < 0.001
+    transient_mask = ~steady_mask
+
+    n_steady = int(np.sum(steady_mask))
+    n_transient = int(np.sum(transient_mask))
+
+    if n_steady == 0:
+        logger.info("Tidak ada sekuens steady-state yang terdeteksi. Skip downsampling.")
+        return X, y
+
+    # Pilih acak sebagian steady-state
+    rng = np.random.default_rng(random_seed)
+    steady_indices = np.where(steady_mask)[0]
+    n_keep = int(n_steady * keep_fraction)
+    keep_steady_indices = rng.choice(steady_indices, size=n_keep, replace=False)
+
+    transient_indices = np.where(transient_mask)[0]
+    final_indices = np.sort(np.concatenate([transient_indices, keep_steady_indices]))
+
+    X_balanced = X[final_indices]
+    y_balanced = y[final_indices]
+
+    logger.info(
+        "Downsampling Training Data: Steady=%d (keep %d%% → %d), Transient=%d. Total baru=%d",
+        n_steady,
+        int(keep_fraction * 100),
+        n_keep,
+        n_transient,
+        len(final_indices),
+    )
+
+    return X_balanced, y_balanced
+
+
 def split_data(
     X: np.ndarray,
     y: np.ndarray,
@@ -548,19 +605,26 @@ def split_data(
     gss_val = GroupShuffleSplit(n_splits=1, test_size=val_fraction, random_state=RANDOM_SEED)
     train_idx, val_idx = next(gss_val.split(X_train_val, y_train_val, groups_train_val))
     
+    X_train_raw = X_train_val[train_idx]
+    y_train_raw = y_train_val[train_idx]
+    
+    # Lakukan downsampling HANYA pada data training untuk menyeimbangkan kelas
+    X_train_bal, y_train_bal = downsample_steady_state(X_train_raw, y_train_raw, keep_fraction=0.10)
+
     logger.info(
-        "Split data (GroupShuffle): train=%s, val=%s, test=%s (total=%s)",
-        len(train_idx),
+        "Split data (GroupShuffle): train=%s (raw=%s), val=%s, test=%s (total=%s)",
+        len(X_train_bal),
+        len(X_train_raw),
         len(val_idx),
         len(test_idx),
         n_samples,
     )
 
     return {
-        "X_train": X_train_val[train_idx],
+        "X_train": X_train_bal,
         "X_val": X_train_val[val_idx],
         "X_test": X[test_idx],
-        "y_train": y_train_val[train_idx],
+        "y_train": y_train_bal,
         "y_val": y_train_val[val_idx],
         "y_test": y[test_idx],
     }

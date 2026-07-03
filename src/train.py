@@ -43,7 +43,7 @@ tf.random.set_seed(SEED)
 # Konfigurasi
 # ---------------------------------------------------------------------------
 
-EPOCHS          = 30
+EPOCHS          = 20
 BATCH_SIZE      = 64
 PATIENCE        = 15    # untuk EarlyStopping
 
@@ -322,4 +322,4 @@ def run_training_pipeline(model_name: str = "neutron") -> None:
 
 
 if __name__ == "__main__":
-    run_training_pipeline(model_name="neutron")
+    run_training_pipeline(model_name="neutron_balanced")

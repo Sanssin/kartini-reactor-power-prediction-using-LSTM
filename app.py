@@ -41,7 +41,8 @@ st.markdown("""
 # KONSTANTA & IMPORTS
 # ==============================================================================
 import datetime
-MODEL_PATH         = "models/neutron_best.keras"
+# Path default model (fallback)
+MODEL_PATH = "models/neutron_best.keras"
 
 from preprocessing import SEQUENCE_LENGTH as WINDOW_SIZE
 from preprocessing import DELTA_CLIP_BOUND, IDX_ROD_COLS, IDX_DELTA_COLS, IDX_REACT_COLS, IDX_POWER_LAG_COL
@@ -69,36 +70,18 @@ POWER_SEED_PATH = Path("data/processed/power_seed.npy")
 LOG_DIR = Path("results/simulasi_logs")
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
-# Load Statistik performa model secara dinamis
-import json
-try:
-    _model_stem = Path(MODEL_PATH).stem.replace("_best", "")
-    _metrics_path = Path("results") / f"{_model_stem}_metrics.json"
-    if not _metrics_path.exists():
-        _metrics_path = Path("results/neutron_metrics.json")
-        
-    with open(_metrics_path, "r", encoding="utf-8") as f:
-        _metrics = json.load(f)
-    MODEL_RMSE = _metrics.get("rmse", "N/A")
-    MODEL_MAE  = _metrics.get("mae", "N/A")
-    MODEL_R2   = _metrics.get("r2", "N/A")
-except Exception:
-    MODEL_RMSE = "N/A"
-    MODEL_MAE  = "N/A"
-    MODEL_R2   = "N/A"
-
 
 # ==============================================================================
 # LOAD MODEL & SCALERS
 # ==============================================================================
 @st.cache_resource
-def load_resources():
+def load_resources(model_path: str):
     try:
-        model   = load_neutron_model(MODEL_PATH)
+        model   = load_neutron_model(model_path)
         scalers = load_inference_scalers()
         return model, scalers
     except Exception as e:
-        st.error(f"Gagal memuat resources: {e}")
+        st.error(f"Gagal memuat resources ({model_path}): {e}")
         return None, None
 
 
@@ -293,6 +276,29 @@ def predict_forward(
 # SIDEBAR
 # ==============================================================================
 with st.sidebar:
+    st.header("🤖 Model Selector")
+    import glob
+    available_models = sorted(glob.glob("models/*.keras"))
+    model_names = [Path(p).name for p in available_models]
+    if not model_names:
+        model_names = ["neutron_best.keras"]
+    
+    # Pilih default index ke model balanced jika ada
+    default_idx = 0
+    for idx, name in enumerate(model_names):
+        if "balanced" in name:
+            default_idx = idx
+            break
+            
+    selected_model = st.selectbox(
+        "Pilih Model LSTM (.keras)",
+        options=model_names,
+        index=default_idx,
+        help="Arahkan ke model balanced setelah Anda selesai melakukan retrain."
+    )
+    MODEL_PATH = str(Path("models") / selected_model)
+    
+    st.divider()
     st.header("🎮 Ruang Kendali")
     
     # Session States untuk Sliders
@@ -376,8 +382,30 @@ if "tick" not in st.session_state:
 if "time_history" not in st.session_state:
     st.session_state["time_history"] = []
 
-model, scalers = load_resources()
+model, scalers = load_resources(MODEL_PATH)
 if model is None: st.stop()
+
+# Load Statistik performa model secara dinamis berdasarkan model terpilih
+import json
+try:
+    _model_name_clean = Path(MODEL_PATH).stem
+    # Hapus suffix '_best' jika ada
+    _metrics_stem = _model_name_clean.replace("_best", "")
+    _metrics_path = Path("results") / f"{_metrics_stem}_metrics.json"
+    
+    # Fallback ke metrics bawaan jika file spesifik tidak ditemukan
+    if not _metrics_path.exists():
+        _metrics_path = Path("results/neutron_metrics.json")
+        
+    with open(_metrics_path, "r", encoding="utf-8") as f:
+        _metrics = json.load(f)
+    MODEL_RMSE = _metrics.get("rmse", "N/A")
+    MODEL_MAE  = _metrics.get("mae", "N/A")
+    MODEL_R2   = _metrics.get("r2", "N/A")
+except Exception:
+    MODEL_RMSE = "N/A"
+    MODEL_MAE  = "N/A"
+    MODEL_R2   = "N/A"
 
 if st.session_state["input_buffer"] is None:
     seed_buffer, seed_power = load_power_seed()
