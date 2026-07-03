@@ -194,11 +194,13 @@ for i, file_path in enumerate(all_files):
 
     n_total_rows += len(df)
 
-    # === FILTER 1 (BARIS): safety rod >= threshold ===
-    # Baris zero-power TETAP masuk jika safety rod sudah >= threshold —
-    # ini adalah konteks startup yang diperlukan preprocessing.py untuk
-    # menyisakan N baris sebelum daya mulai naik.
-    df_op = df[df["safety_rod_pct"] >= SAFETY_ROD_THRESHOLD][OUTPUT_COLS].copy()
+    # === FILTER 1 (BARIS): safety rod >= threshold atau daya > 0.5 kW ===
+    # Baris zero-power TETAP masuk jika safety rod sudah >= threshold (startup).
+    # Baris safety_rod < threshold (SCRAM) TETAP masuk jika daya masih > 0.5 kW
+    # agar model LSTM bisa mempelajari kurva peluruhan eksponensial saat scram.
+    kondisi_operasi = df["safety_rod_pct"] >= SAFETY_ROD_THRESHOLD
+    kondisi_scram_decay = df[TARGET_COL] > 0.5
+    df_op = df[kondisi_operasi | kondisi_scram_decay][OUTPUT_COLS].copy()
 
     n_filtered_rows += len(df_op)
 

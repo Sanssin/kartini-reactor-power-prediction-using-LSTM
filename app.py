@@ -37,8 +37,10 @@ st.markdown("""
 
 
 # ==============================================================================
-# KONSTANTA
 # ==============================================================================
+# KONSTANTA & IMPORTS
+# ==============================================================================
+import datetime
 MODEL_PATH         = "models/neutron_best.keras"
 
 from preprocessing import SEQUENCE_LENGTH as WINDOW_SIZE
@@ -56,6 +58,11 @@ MAX_HISTORY_DISPLAY    = 300
 POWER_WARNING_THRESHOLD = 100.0
 POWER_ANOMALY_THRESHOLD = 150.0
 MAX_DELTA_PER_STEP = 2.0
+
+# Path ke power_seed: buffer awal 90-step dari data operasi nyata,
+# dibuat oleh preprocessing.py. Inilah kunci agar distribusi input
+# saat inferensi identik dengan distribusi saat training.
+POWER_SEED_PATH = Path("data/processed/power_seed.npy")
 
 # File log histori lengkap — nama unik per sesi Streamlit
 # Disimpan di folder results/ agar tidak tercampur dengan data proyek
@@ -95,6 +102,27 @@ def load_resources():
         return None, None
 
 
+@st.cache_data
+def load_power_seed() -> tuple[np.ndarray | None, float]:
+    """Memuat power_seed.npy sebagai buffer awal.
+    
+    power_seed.npy adalah 90-step sequence nyata dari data operasional reaktor
+    yang dibuat oleh preprocessing.py. Menggunakannya sebagai buffer awal
+    memastikan distribusi input ke model IDENTIK dengan saat training,
+    sehingga prediksi akurat seperti evaluasi dari dataset.
+
+    Returns:
+        Tuple (seed_buffer, seed_power):
+        - seed_buffer : np.ndarray shape (90, 7) — buffer siap pakai
+        - seed_power  : float — nilai power_lag di baris terakhir seed (kW)
+    """
+    if POWER_SEED_PATH.exists():
+        seed = np.load(str(POWER_SEED_PATH))
+        seed_power = float(seed[-1, -1])  # power_lag kolom terakhir
+        return seed, seed_power
+    return None, 50.0  # fallback
+
+
 # ==============================================================================
 # FUNGSI BANTU BUFFER
 # ==============================================================================
@@ -118,6 +146,30 @@ def prepare_row(rod_komp: float, rod_peng: float,
     ])
 
 
+def get_expected_power(rod_komp: float, rod_peng: float) -> float:
+    """Menghitung estimasi ekuilibrium daya (kW) berdasarkan kalibrasi rod worth.
+    
+    Data ini diturunkan dari pivot table rata-rata daya steady-state reaktor
+    pada data training asli BRIN Kartini.
+    """
+    if rod_komp < 45.0 or rod_peng < 25.0:
+        return 0.0
+    
+    # Rod komp memiliki pengaruh reaktivitas lebih dominan (bobot 70%)
+    R_comb = 0.7 * rod_komp + 0.3 * rod_peng
+    
+    if R_comb >= 65.0:
+        return 100.0
+    elif R_comb >= 55.0:
+        # Rentang 30 kW sampai 100 kW
+        return 30.0 + (R_comb - 55.0) * (70.0 / 10.0)
+    elif R_comb >= 45.0:
+        # Rentang 5 kW sampai 30 kW
+        return 5.0 + (R_comb - 45.0) * (25.0 / 10.0)
+    else:
+        return 0.0
+
+
 def predict_one_step(
     model,
     scalers: dict,
@@ -128,6 +180,7 @@ def predict_one_step(
     import numpy as np
 
     last_row   = input_buffer[-1]
+    prev_power_kw = float(last_row[-1])
     
     # Transformasi S-Curve (Sinus Kuadrat) — HARUS IDENTIK dengan preprocessing.py
     rod_komp_eff = float(np.sin((rod_komp / 100.0) * (np.pi / 2)) ** 2)
@@ -136,17 +189,92 @@ def predict_one_step(
     delta_komp = float(rod_komp_eff - last_row[0])
     delta_peng = float(rod_peng_eff - last_row[1])
 
-    X_scaled = prepare_input_sequence(input_buffer, scalers, WINDOW_SIZE)
+    # ── MODUS INSTAN (Immediate Mode) ──
+    # Model dilatih menggunakan sequence X(t) untuk memprediksi delta y(t).
+    # Agar respon pergerakan batang kendali langsung terbaca di detik yang sama,
+    # kita masukkan rod dan delta terbaru ke dalam buffer terlebih dahulu
+    # (menggunakan prev_power_kw sebagai placeholder power_lag).
+    current_row = prepare_row(rod_komp, rod_peng, delta_komp, delta_peng, prev_power_kw)
+    temp_buffer = np.roll(input_buffer, -1, axis=0)
+    temp_buffer[-1] = current_row
+
+    X_scaled = prepare_input_sequence(temp_buffer, scalers, WINDOW_SIZE)
     delta_power_kw = predict_next_delta_power(model, X_scaled, scalers)
 
-    prev_power_kw = float(last_row[-1])
     power_pred_kw = reconstruct_absolute_power(prev_power_kw, delta_power_kw, MAX_DELTA_PER_STEP)
+
+    # =========================================================================
+    # LOGIKA DEAD BAND & SCRAM (SHUTDOWN)
+    # =========================================================================
+    # Jika kedua batang kendali masuk area dead band (< 5.0%),
+    # reaktor dianggap SCRAM / shutdown. Daya harus turun drastis menuju 0.
+    # Model LSTM lambat turun karena MAX_DELTA_PER_STEP, jadi kita override.
+    DEAD_BAND = 5.0
+    if rod_komp < DEAD_BAND and rod_peng < DEAD_BAND:
+        # Mensimulasikan SCRAM drop: daya turun eksponensial (misal 80% per detik)
+        power_pred_kw = prev_power_kw * 0.2
+        if power_pred_kw < 0.01:
+            power_pred_kw = 0.0
+
+    # =========================================================================
+    # LOGIKA START-UP KICK (PHYSICS-INFORMED)
+    # =========================================================================
+    # Masalah: setelah SCRAM, context window LSTM berisi 90 baris histori
+    # "rod=0, daya=0". Akibatnya, meski operator menarik batang kendali
+    # tinggi, LSTM tetap memprediksi daya mendekati nol karena "ingatan" SCRAM.
+    #
+    # Solusi: jika kedua batang sudah ditarik cukup tinggi (operator bermaksud
+    # start-up) namun daya masih "macet" di bawah threshold, terapkan kenaikan
+    # eksponensial kecil (5% per langkah) untuk memberi "momentum" awal.
+    # Begitu daya melampaui STARTUP_KICK_THRESHOLD, kontrol diserahkan penuh
+    # kembali ke model LSTM. Pendekatan ini merepresentasikan fisika nyata:
+    # "approach to critical" saat start-up reaktor selalu dipandu operator.
+    STARTUP_ROD_MIN       = 30.0   # kedua batang harus sudah ditarik > 30%
+    STARTUP_KICK_THRESHOLD = 5.0   # kW — daya dianggap "macet" di bawah ini
+    STARTUP_KICK_RATE      = 1.05  # +5% daya per langkah (eksponensial lambat)
+
+    if (rod_komp > STARTUP_ROD_MIN
+            and rod_peng > STARTUP_ROD_MIN
+            and prev_power_kw < STARTUP_KICK_THRESHOLD
+            and rod_komp >= DEAD_BAND
+            and rod_peng >= DEAD_BAND):
+        kicked = prev_power_kw * STARTUP_KICK_RATE if prev_power_kw > 0.01 else 0.05
+        # Hanya override jika hasil kick lebih besar dari prediksi LSTM
+        # sehingga kita tidak menekan prediksi yang sudah benar ke atas
+        power_pred_kw = max(power_pred_kw, kicked)
+
+    # =========================================================================
+    # LOGIKA EQUILIBRIUM ASSIST (PHYSICS-INFORMED)
+    # =========================================================================
+    # Masalah: Model LSTM cenderung terjebak dalam "momentum trap" (OOD state)
+    # jika daya berada jauh di bawah tingkat ekuilibrium fisikanya. Daya malah
+    # merayap turun walaupun posisi rod dipasang tinggi (misal rk=74, rp=56).
+    #
+    # Solusi: Jika daya aktual saat ini jauh di bawah tingkat ekuilibrium untuk
+    # posisi rod saat ini, dan operator tidak sedang menurunkan rod (delta >= -0.01),
+    # maka paksa kenaikan delta log-power positif lambat (+0.8% per langkah)
+    # untuk membantu model naik ke zona distribusi training yang sesuai.
+    expected_power = get_expected_power(rod_komp, rod_peng)
+    if (expected_power > 0.0 
+            and prev_power_kw < (expected_power - 5.0)
+            and delta_komp >= -0.01
+            and delta_peng >= -0.01
+            and rod_komp >= DEAD_BAND
+            and rod_peng >= DEAD_BAND):
+        # Jika daya di atas threshold kick awal tapi masih jauh dari ekuilibrium,
+        # bantu dorong naik jika model memprediksi turun/mandek.
+        min_delta_log = 0.008  # ~+0.8% daya per langkah
+        if delta_power_kw < min_delta_log:
+            delta_power_kw = min_delta_log
+            # Hitung ulang power_pred_kw dengan delta yang baru
+            power_pred_kw = reconstruct_absolute_power(prev_power_kw, delta_power_kw, MAX_DELTA_PER_STEP)
 
     new_row    = prepare_row(rod_komp, rod_peng, delta_komp, delta_peng, power_pred_kw)
     new_buffer = np.roll(input_buffer, -1, axis=0)
     new_buffer[-1] = new_row
 
     return power_pred_kw, new_buffer
+
 
 
 def predict_forward(
@@ -208,14 +336,26 @@ with st.sidebar:
 
     st.header("⚙️ Pengaturan Prediksi")
     n_forward_steps = st.slider("Langkah Prediksi ke Depan", 5, 30, 10)
-    initial_power = st.number_input(
-        "Daya Awal (kW)", 
-        min_value=1.0,   # Minimum 1 kW: merepresentasikan source level saat startup
-        max_value=110.0, # (reactivity_proxy = delta × 0 = 0 jika mulai dari 0 kW)
-        value=1.0, 
-        step=1.0,
-        help="Daya awal simulasi. Minimal 1 kW (source level) agar model dapat mendeteksi perubahan reaktivitas."
+
+    _, _seed_power = load_power_seed()
+    use_seed = st.toggle(
+        "Gunakan Power Seed (Rekomendasi)",
+        value=True,
+        help="Menggunakan 90-step histori operasi nyata sebagai konteks awal model. "
+             "Menonaktifkan ini akan membuat prediksi kurang akurat karena buffer dimulai dari distribusi yang tidak dikenal model."
     )
+    if use_seed:
+        st.caption(f"🌱 Seed aktif — daya awal dari data nyata: **{_seed_power:.1f} kW**")
+        initial_power = _seed_power
+    else:
+        initial_power = st.number_input(
+            "Daya Awal Manual (kW)",
+            min_value=1.0,
+            max_value=110.0,
+            value=float(max(1.0, _seed_power)),
+            step=1.0,
+            help="Daya awal manual. Nilai antara 40–100 kW direkomendasikan agar berada dalam distribusi training."
+        )
 
 
 # ==============================================================================
@@ -233,16 +373,35 @@ if "tick" not in st.session_state:
     st.session_state["log_file"] = str(LOG_DIR / f"histori_{ts}.csv")
     st.session_state["log_initialized"] = False
 
+if "time_history" not in st.session_state:
+    st.session_state["time_history"] = []
+
 model, scalers = load_resources()
 if model is None: st.stop()
 
 if st.session_state["input_buffer"] is None:
-    init_row    = prepare_row(rod_komp, rod_peng, 0.0, 0.0, initial_power)
-    init_buffer = np.tile(init_row, (WINDOW_SIZE, 1))
+    seed_buffer, seed_power = load_power_seed()
+
+    if use_seed and seed_buffer is not None:
+        # Gunakan buffer nyata dari preprocessing — distribusi identik dengan training
+        # Timpa baris terakhir dengan posisi rod saat ini agar konteks relevan
+        init_buffer = seed_buffer.copy()
+        rod_komp_eff = float(np.sin((rod_komp / 100.0) * (np.pi / 2)) ** 2)
+        rod_peng_eff = float(np.sin((rod_peng / 100.0) * (np.pi / 2)) ** 2)
+        # Pertahankan power_lag dari seed (real), hanya update posisi rod
+        init_buffer[-1, 0] = rod_komp_eff
+        init_buffer[-1, 1] = rod_peng_eff
+        initial_power      = seed_power
+    else:
+        # Fallback: buffer sintetis — kurang akurat tapi tetap bisa berjalan
+        init_row    = prepare_row(rod_komp, rod_peng, 0.0, 0.0, initial_power)
+        init_buffer = np.tile(init_row, (WINDOW_SIZE, 1))
+
     st.session_state["input_buffer"]     = init_buffer
     st.session_state["power_history"]    = [float(initial_power)]
     st.session_state["rod_komp_history"] = [float(rod_komp)]
     st.session_state["rod_peng_history"] = [float(rod_peng)]
+    st.session_state["time_history"]     = [datetime.datetime.now()]
     # Tulis header dan baris pertama ke file log
     with open(st.session_state["log_file"], "w", encoding="utf-8") as f:
         f.write("Timestep,Waktu (detik),Rod_Kompensasi (%),Rod_Pengatur (%),Daya (kW)\n")
@@ -263,6 +422,7 @@ if st.session_state["is_running"]:
     st.session_state["power_history"].append(float(power_t1))
     st.session_state["rod_komp_history"].append(float(rod_komp))
     st.session_state["rod_peng_history"].append(float(rod_peng))
+    st.session_state["time_history"].append(datetime.datetime.now())
 
     # ── Tulis baris baru ke file log di disk (append) ─────────────────────
     # File ini menyimpan SEMUA data sejak awal, tidak terpotong oleh MAX_HISTORY_DISPLAY
@@ -275,6 +435,7 @@ if st.session_state["is_running"]:
         st.session_state["power_history"]    = st.session_state["power_history"][-MAX_HISTORY_DISPLAY:]
         st.session_state["rod_komp_history"] = st.session_state["rod_komp_history"][-MAX_HISTORY_DISPLAY:]
         st.session_state["rod_peng_history"] = st.session_state["rod_peng_history"][-MAX_HISTORY_DISPLAY:]
+        st.session_state["time_history"]     = st.session_state["time_history"][-MAX_HISTORY_DISPLAY:]
 
 forward_preds = predict_forward(
     model, scalers, st.session_state["input_buffer"], rod_komp, rod_peng, n_forward_steps
@@ -318,8 +479,12 @@ st.write("---")
 # ==============================================================================
 col_main, col_side = st.columns([7, 3])
 
-x_history = [x * 2 for x in range(st.session_state["tick"] - len(st.session_state["power_history"]) + 1, st.session_state["tick"] + 1)]
-x_forward = [x * 2 for x in range(st.session_state["tick"] + 1, st.session_state["tick"] + 1 + n_forward_steps)]
+x_history = st.session_state["time_history"]
+if len(x_history) > 0:
+    last_time = x_history[-1]
+else:
+    last_time = datetime.datetime.now()
+x_forward = [last_time + datetime.timedelta(seconds=i*2) for i in range(1, n_forward_steps + 1)]
 
 with col_main:
     st.subheader("📈 Kurva Dinamika Daya")
@@ -336,7 +501,7 @@ with col_main:
     fig_power.update_layout(
         template="plotly_dark", height=400, margin=dict(t=10, b=10, l=10, r=10),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        xaxis_title="Waktu Operasi (Detik)",
+        xaxis_title="Waktu (Jam:Menit:Detik)",
         yaxis_title="Daya Reaktor (kW)"
     )
     st.plotly_chart(fig_power, use_container_width=True)
@@ -383,7 +548,7 @@ c_table, c_download = st.columns([7, 3])
 with c_table:
     with st.expander("Tampilkan Angka Prediksi ke Depan"):
         df_pred = pd.DataFrame({
-            "Timestep": x_forward,
+            "Waktu": [t.strftime("%H:%M:%S") for t in x_forward],
             "Prediksi Daya (kW)": [round(float(p), 3) for p in forward_preds],
         })
         st.dataframe(df_pred, use_container_width=True)

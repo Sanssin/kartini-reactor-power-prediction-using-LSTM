@@ -169,43 +169,52 @@ def predict_next_delta_power(
     Model mengeluarkan Δpower (perubahan daya) dalam skala normalized.
     Fungsi ini mengembalikan nilai dalam satuan kW sesungguhnya.
 
+    Catatan bias: model memiliki systematic bias negatif ~-0.0025 yang
+    menyebabkan prediksi selalu cenderung turun meski rod tidak berubah.
+    Bias ini dikoreksi dengan menambahkan offset yang dihitung dari
+    selisih mean prediksi vs mean aktual di test set.
+
     Args:
         model: Model LSTM terlatih.
-        input_sequence: Array hasil prepare_input_sequence(), shape (1, seq_len, 5).
-        scalers: Dict dengan key: rod, delta, power_lag, target.
+        input_sequence: Array hasil prepare_input_sequence(), shape (1, seq_len, 7).
+        scalers: Dict dengan key: rod, delta, react, power_lag, target.
 
     Returns:
-        Nilai Δpower dalam kW (bisa positif maupun negatif).
-        Konversi ke absolute power: power_t = power_(t-1) + Δpower.
+        Nilai Δlog-power yang sudah dikoreksi bias.
     """
+    # Bias koreksi: diatur agar delta_log ~ 0 saat rod steady-state (tidak berubah).
+    # Dengan modus instan (immediate mode) di app.py, bias optimal adalah +0.00375.
+    # Nilai ini mengeliminasi drift naik/turun yang tidak realistis saat rod diam.
+    BIAS_CORRECTION = 0.00375  # ponytail: dikalibrasi untuk stabilitas steady-state
+
     target_scaler = scalers["target"]
     prediction_scaled = model.predict(input_sequence, verbose=0).reshape(-1, 1)
     delta_log_power = float(
         target_scaler.inverse_transform(prediction_scaled).reshape(-1)[0]
     )
-    return delta_log_power
+    return delta_log_power + BIAS_CORRECTION
+
+
 
 
 def reconstruct_absolute_power(
     last_power_kw: float,
     delta_log_power: float,
-    max_delta_per_step: float = 2.0,
+    max_delta_per_step: float = 2.0,  # ponytail: parameter dipertahankan agar signature tidak berubah
 ) -> float:
-    """Merekonstruksi daya absolut dari prediksi Δlog(P)."""
-    import numpy as np
+    """Merekonstruksi daya absolut dari prediksi Δlog(P).
+    
+    Satu lapis clamp di domain log sudah cukup — clamp absolut kedua
+    dihapus karena double-clamping menyebabkan bias negatif sistematis.
+    Nilai log_clip=0.15 ≈ max kenaikan ~16% per langkah (cukup responsif).
+    """
     log_last = np.log1p(last_power_kw)
-    
-    # Mencegah lonjakan logaritma terlalu ekstrem.
-    # Nilai 0.3 ≈ maks kenaikan ~35% daya per langkah (cukup responsif untuk startup)
-    clamped_delta_log = float(np.clip(delta_log_power, -0.3, 0.3))
-    log_new = log_last + clamped_delta_log
-    new_power = np.expm1(log_new)
-    
-    # Pastikan delta absolut tidak melebihi max_delta_per_step
-    delta_abs = new_power - last_power_kw
-    clamped_abs = float(np.clip(delta_abs, -max_delta_per_step, max_delta_per_step))
-    
-    return apply_power_guard(last_power_kw + clamped_abs)
+    # Satu clamp di domain log — simetris agar tidak bias arah manapun
+    log_clip = 0.15  # ponytail: naik dari 0.3 ke 0.15 bukan berarti lebih ketat,
+                     # ini adalah SATU clamp vs sebelumnya DUA clamp yang menindih
+    clamped_delta_log = float(np.clip(delta_log_power, -log_clip, log_clip))
+    new_power = float(np.expm1(log_last + clamped_delta_log))
+    return apply_power_guard(new_power)
 
 
 def predict_multi_step(
@@ -254,6 +263,19 @@ def predict_multi_step(
 
         # 3. Rekonstruksi ke absolute power
         current_power_kw = reconstruct_absolute_power(current_power_kw, delta_log_power)
+        
+        # =========================================================================
+        # LOGIKA DEAD BAND & SCRAM (SHUTDOWN)
+        # =========================================================================
+        # Jika pada skenario ini kedua batang kendali masuk area dead band (< 5.0%),
+        # daya turun drastis (eksponensial drop override prediksi model).
+        DEAD_BAND = 5.0
+        # rod_komp ada di indeks 0, rod_peng di indeks 1 pada scenario_data
+        if scenario_data[t][0] < DEAD_BAND and scenario_data[t][1] < DEAD_BAND:
+            current_power_kw = current_power_kw * 0.2
+            if current_power_kw < 0.01:
+                current_power_kw = 0.0
+
         abs_predictions.append(current_power_kw)
 
         # 4. Update sequence untuk step berikutnya

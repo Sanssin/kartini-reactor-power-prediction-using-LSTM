@@ -3,14 +3,26 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from pathlib import Path
 
+import glob
+import os
+
 # Setup Path
-CSV_PATH = "histori_simulasi_reaktor.csv"
+LOG_DIR = "results/simulasi_logs"
 OUTPUT_PATH = "results/analisis_histori_simulasi.png"
 
+def get_latest_csv():
+    list_of_files = glob.glob(f"{LOG_DIR}/*.csv")
+    if not list_of_files:
+        return None
+    latest_file = max(list_of_files, key=os.path.getctime)
+    return latest_file
+
 def main():
-    if not Path(CSV_PATH).exists():
-        print(f"Error: {CSV_PATH} tidak ditemukan.")
+    CSV_PATH = get_latest_csv()
+    if not CSV_PATH:
+        print(f"Error: Tidak ada file CSV ditemukan di {LOG_DIR}.")
         return
+    print(f"Menggunakan file log terbaru: {CSV_PATH}")
 
     # Load Data
     df = pd.read_csv(CSV_PATH)
