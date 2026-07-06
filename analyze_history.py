@@ -8,14 +8,11 @@ import os
 
 # Setup Path
 LOG_DIR = "results/simulasi_logs"
-OUTPUT_PATH = "results/analisis_histori_simulasi.png"
+OUTPUT_PATH = "results/training/analisis_histori_simulasi.png"
 
 def get_latest_csv():
-    list_of_files = glob.glob(f"{LOG_DIR}/*.csv")
-    if not list_of_files:
-        return None
-    latest_file = max(list_of_files, key=os.path.getctime)
-    return latest_file
+    files = list(Path(LOG_DIR).glob("*.csv"))
+    return max(files, key=os.path.getctime) if files else None
 
 def main():
     CSV_PATH = get_latest_csv()

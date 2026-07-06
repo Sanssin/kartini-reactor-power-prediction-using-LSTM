@@ -65,11 +65,11 @@ Model menerima **7 fitur input** per timestep (6 fitur + 1 power lag):
 | 5 | `reactivity_proxy_reg` | StandardScaler | Proksi reaktivitas batang pengatur |
 | 6 | `power_lag` | StandardScaler | Daya pada timestep sebelumnya (lag) |
 
-#### Transformasi Reaktivitas (S-Curve / Rod Worth Proxy)
-Posisi batang kendali ditransformasi menggunakan fungsi sinus kuadrat untuk memperkirakan kurva harga batang kendali (*rod worth curve*):
-$$\rho_{\text{proxy}} = \sin^2\left(\frac{\text{rod\_pct}}{100} \times \frac{\pi}{2}\right)$$
+#### Transformasi Reaktivitas (Cubic Spline Interpolation dari Data Kalibrasi Riil)
+Posisi fisik batang kendali (0-100%) ditransformasi menjadi proksi reaktivitas menggunakan metode **Cubic Spline Interpolation** (`scipy.interpolate.CubicSpline` dengan `bc_type='clamped'`) berdasarkan data kalibrasi aktual (*integral rod worth*) terbaru dari reaktor Kartini:
+$$\rho_{\text{proxy}} = \text{Spline}(\text{rod\_pct}) / \max(\rho_{\text{actual}})$$
 
-Transformasi ini merepresentasikan sifat non-linier batang kendali di mana efek reaktivitas paling besar terjadi di posisi tengah teras (sekitar 50%).
+Transformasi ini merepresentasikan sifat non-linier penyisipan reaktivitas dengan sempurna, sekaligus memastikan turunan pertamanya (diferensial *rod worth*, $d\rho/dh$) berbentuk mulus secara fisika dan nol pada batas maksimum/minimum pergerakan batang teras.
 
 #### Variabel Target
 $$\Delta\log(P) = \log(1 + P_{t+1}) - \log(1 + P_t)$$

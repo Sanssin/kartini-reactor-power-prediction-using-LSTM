@@ -39,11 +39,13 @@ PROCESSED_DIR = DATA_DIR / "processed"
 SPLITS_DIR = DATA_DIR / "splits"
 MODEL_DIR = BASE_DIR / "models"
 RESULT_DIR = BASE_DIR / "results"
+EDA_DIR = RESULT_DIR / "eda"
+TRAINING_DIR = RESULT_DIR / "training"
 
 
 def ensure_directories() -> None:
     """Membuat direktori output standar jika belum tersedia."""
-    for directory in (DATA_DIR, PROCESSED_DIR, SPLITS_DIR, MODEL_DIR, RESULT_DIR):
+    for directory in (DATA_DIR, PROCESSED_DIR, SPLITS_DIR, MODEL_DIR, RESULT_DIR, EDA_DIR, TRAINING_DIR):
         directory.mkdir(parents=True, exist_ok=True)
 
 

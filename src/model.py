@@ -29,10 +29,10 @@ logger = logging.getLogger(__name__)
 # Konfigurasi default (dapat di-override saat memanggil fungsi)
 # ---------------------------------------------------------------------------
 
-DEFAULT_LSTM_UNITS    = [128, 64]   # jumlah unit per layer LSTM
+DEFAULT_LSTM_UNITS    = [64, 32]   # jumlah unit per layer LSTM
 DEFAULT_DROPOUT_RATE  = 0.1
 DEFAULT_LEARNING_RATE = 1e-3
-DEFAULT_LOSS          = "mse"       # MSE loss untuk akurasi lebih tajam
+DEFAULT_LOSS          = "huber"     # Huber loss untuk ketahanan terhadap outlier transisi
 DEFAULT_L2_REG        = 1e-4       # Regularisasi untuk mencegah overfitting
 
 
@@ -102,65 +102,8 @@ def build_lstm_model(
         metrics=["mae"],
     )
     logger.info("Model berhasil dibangun (LayerNorm, L2=%.1e).", l2_reg)
-    logger.info("Ringkasan model:\n%s", get_model_summary(model))
+    model.summary(print_fn=logger.info)
     return model
-
-
-# ---------------------------------------------------------------------------
-# 2. Utilitas Model
-# ---------------------------------------------------------------------------
-
-def get_model_summary(model: tf.keras.Model) -> str:
-    """Mengembalikan ringkasan arsitektur model sebagai string.
-
-    Berguna untuk logging ke file atau dicantumkan di laporan skripsi.
-
-    Args:
-        model: Model Keras yang sudah dibangun.
-
-    Returns:
-        String ringkasan model (output dari model.summary()).
-    """
-    buffer = StringIO()
-
-    def write_line(line: str) -> None:
-        buffer.write(f"{line}\n")
-
-    model.summary(print_fn=write_line)
-    return buffer.getvalue()
-
-
-def save_model_summary(model: tf.keras.Model, filepath: str | Path) -> None:
-    """Menyimpan ringkasan arsitektur model ke file teks.
-
-    Args:
-        model: Model Keras yang sudah dibangun.
-        filepath: Path file tujuan (misal: results/model_summary.txt).
-    """
-    output_path = Path(filepath)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(get_model_summary(model), encoding="utf-8")
-    logger.info("Ringkasan model tersimpan: %s", output_path)
-
-
-def count_parameters(model: tf.keras.Model) -> dict[str, int]:
-    """Menghitung jumlah parameter model yang trainable dan non-trainable.
-
-    Args:
-        model: Model Keras yang sudah dibangun.
-
-    Returns:
-        Dict dengan keys 'trainable', 'non_trainable', 'total'.
-    """
-    trainable = int(sum(tf.keras.backend.count_params(weight) for weight in model.trainable_weights))
-    non_trainable = int(
-        sum(tf.keras.backend.count_params(weight) for weight in model.non_trainable_weights)
-    )
-    return {
-        "trainable": trainable,
-        "non_trainable": non_trainable,
-        "total": trainable + non_trainable,
-    }
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,9 @@
+{
+  "SEQUENCE_LENGTH": 10,
+  "RESAMPLE_FREQ": "2s",
+  "GAP_THRESHOLD_MENIT": 30,
+  "ZERO_POWER_CONTEXT": 10,
+  "MIN_SESSION_ROWS": 13,
+  "n_subsesi_layak": 380,
+  "n_subsesi_total": 383
+}

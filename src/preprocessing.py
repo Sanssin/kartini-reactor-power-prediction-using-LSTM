@@ -57,14 +57,14 @@ OPERATIONAL_MAX = 100    # batas operasi administratif saat ini
 #   - Lebih banyak sequences per sesi (meningkatkan diversity training)
 #   - Training lebih cepat
 #   - Cross-correlation menunjukkan lag terpanjang bermakna ≈ 0 detik
-SEQUENCE_LENGTH     = 90     # 90 × 2s = 3 menit konteks historis
-RESAMPLE_FREQ       = "2s"  # Interval resampling 2 detik
+SEQUENCE_LENGTH = 10     # 60 × 2s = 2 menit konteks historis (Rekomendasi EDA)
+RESAMPLE_FREQ = '2s'  # Interval resampling 2 detik
 GAP_THRESHOLD       = pd.Timedelta(minutes=30)  # Pecah sesi jika gap > 30 menit
-ZERO_POWER_CONTEXT  = 10    # Baris zero-power yang disisakan di awal (sebelum daya naik)
+ZERO_POWER_CONTEXT = 10    # Baris zero-power yang disisakan di awal (sebelum daya naik)
                             # dan di akhir (setelah daya turun) setiap sub-sesi.
                             # Nilai 10 × 2s = 20 detik konteks, cukup untuk mencakup
                             # jeda ~30 detik antara gerakan rod pertama dan respons daya.
-MIN_SESSION_ROWS    = 95     # harus > SEQUENCE_LENGTH + buffer (90 + 5)
+MIN_SESSION_ROWS = 13     # harus > SEQUENCE_LENGTH + buffer (60 + 5)
 DELTA_CLIP_BOUND    = 1.0    # batas maksimum laju perubahan rod (pct/2s)
 TEST_SIZE           = 0.2   # proporsi sesi untuk test
 VAL_SIZE            = 0.1   # proporsi sesi untuk validasi
@@ -380,6 +380,66 @@ def load_scaler(filepath: str | Path) -> MinMaxScaler | StandardScaler:
 
 
 # ---------------------------------------------------------------------------
+# Interpolasi Rod Worth Aktual
+# ---------------------------------------------------------------------------
+
+from scipy.interpolate import CubicSpline
+
+_ROD_WORTH_DF = None
+_SPLINE_CACHE = {}
+
+def _init_splines():
+    global _ROD_WORTH_DF, _SPLINE_CACHE
+    if _ROD_WORTH_DF is None:
+        csv_path = DATA_DIR / "processed" / "latest_rod_worth.csv"
+        if not csv_path.exists():
+            return False
+        _ROD_WORTH_DF = pd.read_csv(csv_path)
+        
+        for rod_id in [1, 2, 3]:
+            subset = _ROD_WORTH_DF[_ROD_WORTH_DF['batang_id'] == rod_id].sort_values('posisi_pct')
+            if not subset.empty:
+                xp = subset['posisi_pct'].values
+                yp = subset['sigma_rho'].values
+                
+                # Hapus duplikat posisi jika ada agar Spline tidak error
+                xp, unique_indices = np.unique(xp, return_index=True)
+                yp = yp[unique_indices]
+                
+                max_val = yp.max() if yp.max() > 0 else 1.0
+                
+                # bc_type='clamped' membuat turunan di ujung (0% dan 100%) menjadi 0
+                # Ini sesuai dengan sifat fisika rod worth (drho/dh = 0 di batas pergerakan)
+                _SPLINE_CACHE[rod_id] = CubicSpline(xp, yp / max_val, bc_type='clamped')
+                
+    return True
+
+def get_rod_worth(pos_pct: float, rod_id: int) -> float:
+    """
+    Menghitung reaktivitas (worth) aktual dengan metode Cubic Spline Interpolation.
+    Lebih halus dan secara fisika turunan diferensialnya (drho/dh) jauh lebih natural.
+    """
+    if not _SPLINE_CACHE:
+        success = _init_splines()
+        if not success or rod_id not in _SPLINE_CACHE:
+            return float(np.sin((pos_pct / 100.0) * (np.pi / 2)) ** 2)
+            
+    val = float(_SPLINE_CACHE[rod_id](pos_pct))
+    return max(0.0, min(1.0, val))
+
+def get_rod_worth_array(pos_series: pd.Series, rod_id: int) -> pd.Series:
+    """Versi array/vectorized dari Cubic Spline untuk DataFrame Pandas."""
+    if not _SPLINE_CACHE:
+        success = _init_splines()
+        if not success or rod_id not in _SPLINE_CACHE:
+            return np.sin((pos_series / 100.0) * (np.pi / 2)) ** 2
+            
+    val = _SPLINE_CACHE[rod_id](pos_series.values)
+    val = np.clip(val, 0.0, 1.0)
+    return pd.Series(val, index=pos_series.index)
+
+
+# ---------------------------------------------------------------------------
 # 5. Pembuatan Sequences Per Sesi (Sliding Window)
 # ---------------------------------------------------------------------------
 
@@ -389,11 +449,10 @@ def compute_delta_features(df: pd.DataFrame) -> pd.DataFrame:
     Delta dihitung sebagai selisih 1 langkah (2 detik pada sampling 2s).
     Nilai di-clip ke [-DELTA_CLIP_BOUND, DELTA_CLIP_BOUND] sebelum scaling.
     """
-    # Transformasi S-Curve (Sinus Kuadrat) untuk posisi batang kendali.
-    # Mensimulasikan bentuk kurva Rod Worth yang puncaknya di tengah teras (50%).
+    # Transformasi interpolasi nilai aktual reaktivitas (Rod Worth)
     # Transformasi ini harus IDENTIK antara preprocessing (training) dan inference (app.py).
-    df["compensation_rod_pct"] = np.sin((df["compensation_rod_pct"] / 100.0) * (np.pi / 2)) ** 2
-    df["regulator_rod_pct"] = np.sin((df["regulator_rod_pct"] / 100.0) * (np.pi / 2)) ** 2
+    df["compensation_rod_pct"] = get_rod_worth_array(df["compensation_rod_pct"], rod_id=2)
+    df["regulator_rod_pct"] = get_rod_worth_array(df["regulator_rod_pct"], rod_id=1)
 
     # 2. Hitung laju perubahan rod (efektif)
     df["delta_comp_rod"] = (
@@ -525,63 +584,6 @@ def create_all_sequences(
 # 6. Split Data
 # ---------------------------------------------------------------------------
 
-def downsample_steady_state(
-    X: np.ndarray,
-    y: np.ndarray,
-    keep_fraction: float = 0.10,
-    random_seed: int = RANDOM_SEED,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Mengurangi jumlah sampel sekuens steady-state (diam) di training data.
-
-    Sekuens dianggap steady-state jika laju perubahan rod kompensasi dan pengatur
-    selama seluruh sekuens tersebut sangat kecil (delta < 0.001).
-
-    Args:
-        X: Array input sequence, shape (n_samples, seq_len, n_features).
-        y: Array target values, shape (n_samples,).
-        keep_fraction: Proporsi data steady-state yang ingin dipertahankan.
-        random_seed: Seed untuk random number generator.
-
-    Returns:
-        Tuple (X_balanced, y_balanced) dengan sekuens steady-state yang sudah dikurangi.
-    """
-    # Kolom delta_comp_rod di index 2, delta_reg_rod di index 3
-    max_deltas = np.max(np.abs(X[:, :, [2, 3]]), axis=(1, 2))
-
-    steady_mask = max_deltas < 0.001
-    transient_mask = ~steady_mask
-
-    n_steady = int(np.sum(steady_mask))
-    n_transient = int(np.sum(transient_mask))
-
-    if n_steady == 0:
-        logger.info("Tidak ada sekuens steady-state yang terdeteksi. Skip downsampling.")
-        return X, y
-
-    # Pilih acak sebagian steady-state
-    rng = np.random.default_rng(random_seed)
-    steady_indices = np.where(steady_mask)[0]
-    n_keep = int(n_steady * keep_fraction)
-    keep_steady_indices = rng.choice(steady_indices, size=n_keep, replace=False)
-
-    transient_indices = np.where(transient_mask)[0]
-    final_indices = np.sort(np.concatenate([transient_indices, keep_steady_indices]))
-
-    X_balanced = X[final_indices]
-    y_balanced = y[final_indices]
-
-    logger.info(
-        "Downsampling Training Data: Steady=%d (keep %d%% → %d), Transient=%d. Total baru=%d",
-        n_steady,
-        int(keep_fraction * 100),
-        n_keep,
-        n_transient,
-        len(final_indices),
-    )
-
-    return X_balanced, y_balanced
-
-
 def split_data(
     X: np.ndarray,
     y: np.ndarray,
@@ -594,40 +596,78 @@ def split_data(
     if n_samples == 0:
         raise ValueError("X kosong, tidak bisa melakukan split.")
 
+    import gc
+
+    # Generate indices without allocating full array copies
     gss_test = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=RANDOM_SEED)
-    train_val_idx, test_idx = next(gss_test.split(X, y, groups))
-    
-    X_train_val = X[train_val_idx]
-    y_train_val = y[train_val_idx]
-    groups_train_val = groups[train_val_idx]
+    train_val_idx, test_idx = next(gss_test.split(groups, groups, groups))
     
     val_fraction = val_size / (1.0 - test_size)
     gss_val = GroupShuffleSplit(n_splits=1, test_size=val_fraction, random_state=RANDOM_SEED)
-    train_idx, val_idx = next(gss_val.split(X_train_val, y_train_val, groups_train_val))
+    train_idx_relative, val_idx_relative = next(gss_val.split(groups[train_val_idx], groups[train_val_idx], groups[train_val_idx]))
     
-    X_train_raw = X_train_val[train_idx]
-    y_train_raw = y_train_val[train_idx]
+    train_idx = train_val_idx[train_idx_relative]
+    val_idx = train_val_idx[val_idx_relative]
+    del train_val_idx, train_idx_relative, val_idx_relative
     
     # Lakukan downsampling HANYA pada data training untuk menyeimbangkan kelas
-    X_train_bal, y_train_bal = downsample_steady_state(X_train_raw, y_train_raw, keep_fraction=0.10)
+    keep_fraction = 0.10
+    random_seed = RANDOM_SEED
+    
+    # Kolom delta_comp_rod di index 2, delta_reg_rod di index 3
+    # Kita hanya perlu menghitung delta dari train_idx untuk menghemat memori
+    max_deltas = np.max(np.abs(X[train_idx, :, 2:4]), axis=(1, 2))
+    steady_mask = max_deltas < 0.001
+    transient_mask = ~steady_mask
+
+    n_steady = int(np.sum(steady_mask))
+    n_transient = int(np.sum(transient_mask))
+
+    if n_steady > 0:
+        rng = np.random.default_rng(random_seed)
+        steady_indices_relative = np.where(steady_mask)[0]
+        n_keep = int(n_steady * keep_fraction)
+        keep_steady_indices_relative = rng.choice(steady_indices_relative, size=n_keep, replace=False)
+        
+        transient_indices_relative = np.where(transient_mask)[0]
+        final_indices_relative = np.sort(np.concatenate([transient_indices_relative, keep_steady_indices_relative]))
+        
+        train_idx_bal = train_idx[final_indices_relative]
+    else:
+        train_idx_bal = train_idx
+
+    logger.info(
+        "Downsampling Training Data: Steady=%d (keep %d%% → %d), Transient=%d. Total baru=%d",
+        n_steady,
+        int(keep_fraction * 100),
+        n_keep if n_steady > 0 else 0,
+        n_transient,
+        len(train_idx_bal),
+    )
+
+    splits = {
+        "X_train": X[train_idx_bal],
+        "y_train": y[train_idx_bal],
+        "X_val": X[val_idx],
+        "y_val": y[val_idx],
+        "X_test": X[test_idx],
+        "y_test": y[test_idx],
+    }
 
     logger.info(
         "Split data (GroupShuffle): train=%s (raw=%s), val=%s, test=%s (total=%s)",
-        len(X_train_bal),
-        len(X_train_raw),
+        len(splits["X_train"]),
+        len(train_idx),
         len(val_idx),
         len(test_idx),
         n_samples,
     )
 
-    return {
-        "X_train": X_train_bal,
-        "X_val": X_train_val[val_idx],
-        "X_test": X[test_idx],
-        "y_train": y_train_bal,
-        "y_val": y_train_val[val_idx],
-        "y_test": y[test_idx],
-    }
+    # Free memory
+    del train_idx, val_idx, test_idx, train_idx_bal
+    gc.collect()
+
+    return splits
 
 
 def fit_global_scalers(

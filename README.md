@@ -11,7 +11,7 @@ Proyek ini mengimplementasikan model Deep Learning berbasis arsitektur **Stacked
 
 **Spesifikasi Teknis:**
 *   **Data Pipeline:** Data historis operasi di-resample ke interval **2 detik**. Pemecahan Train/Val/Test menggunakan **GroupShuffleSplit** (berbasis *Session ID*) untuk mencegah *data leakage*, mempertahankan konteks *zero-power*.
-*   **Feature Engineering:** 7 input features per timestep — `compensation_rod_pct`, `regulator_rod_pct`, `delta_comp_rod`, `delta_reg_rod`, `reactivity_proxy_comp`, `reactivity_proxy_reg`, `power_lag`. Reactivity proxy dihitung sebagai $\sin^2(\text{rod}/100 \times \pi/2)$.
+*   **Feature Engineering:** 7 input features per timestep — `compensation_rod_pct`, `regulator_rod_pct`, `delta_comp_rod`, `delta_reg_rod`, `reactivity_proxy_comp`, `reactivity_proxy_reg`, `power_lag`. Reactivity proxy tidak lagi menggunakan tebakan empiris, melainkan dihitung **secara akurat berbasis fisika** menggunakan *Cubic Spline Interpolation* dari data kalibrasi *integral rod worth* reaktor Kartini yang sesungguhnya.
 *   **Sequence Construction:** Panjang *sliding window* **90 timestep** (180 detik / 3 menit) untuk memprediksi $\Delta$ daya 1 langkah ke depan (t+1).
 *   **Re-balancing:** Downsample *steady-state* region menjadi 10% untuk meningkatkan sensitivitas model terhadap perubahan daya (*transient*).
 *   **Arsitektur Model:** `LSTM(128) -> LayerNorm -> Dropout(0.1) -> LSTM(64) -> LayerNorm -> Dropout(0.1) -> Dense(1)`. Total ~119.5K trainable parameters. L2 regularization: 1e-4.

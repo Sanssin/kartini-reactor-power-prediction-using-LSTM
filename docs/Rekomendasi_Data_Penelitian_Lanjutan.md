@@ -4,10 +4,8 @@ Dokumen ini berisi catatan mengenai jenis data lapangan (Reaktor Kartini) yang s
 
 ---
 
-## 1. Tabel Kalibrasi Batang Kendali (Integral Rod Worth)
-Saat ini, model menggunakan fungsi Sigmoid (Logistik) tebakan untuk menyimulasikan S-Curve reaktivitas. Ini merupakan pendekatan yang bagus, namun bisa dibuat sempurna jika kita memiliki data kalibrasi asli.
-*   **Data yang dibutuhkan:** Tabel atau fungsi matematika yang memetakan **Posisi Batang (%)** menjadi nilai reaktivitas dalam satuan **pcm (per cent mille)** atau **$ (Dollar)**.
-*   **Alasan:** Batang kendali tidak memiliki efek yang seragam. 1% tarikan di posisi bawah berbeda dampaknya dengan 1% di posisi tengah. Dengan data pcm, model tidak perlu menebak-nebak seberapa kuat efek batang tersebut.
+## ~~1. Tabel Kalibrasi Batang Kendali (Integral Rod Worth)~~ (SELESAI - TAHAP 1)
+**Pembaruan (April 2026):** Rekomendasi ini *telah selesai diimplementasikan*. Model tidak lagi menggunakan rumus asumsi $sin^2$, melainkan telah terintegrasi dengan algoritma **Cubic Spline Interpolation** secara otomatis dari file data eksperimen kalibrasi `3batangkendali20212026fix5.xlsx`. Fitur ini mengubah posisi batang fisik langsung menjadi kurva reaktivitas murni yang 100% *Physics-Informed*.
 
 ## 2. Suhu Air Pendingin Primer (Coolant Temperature)
 *   **Data yang dibutuhkan:** Suhu air pendingin yang masuk (*inlet*) dan keluar (*outlet*) dari teras reaktor, tercatat secara *real-time* bersisian dengan posisi batang.

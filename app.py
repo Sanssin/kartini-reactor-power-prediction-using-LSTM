@@ -13,6 +13,8 @@ src_path = str(Path(__file__).parent / "src")
 if src_path not in sys.path:
     sys.path.append(src_path)
 
+from src.preprocessing import get_rod_worth
+
 # ==============================================================================
 # KONFIGURASI HALAMAN
 # ==============================================================================
@@ -53,6 +55,7 @@ from predict import (
     prepare_input_sequence,
     predict_next_delta_power,
     reconstruct_absolute_power,
+    apply_physics_overrides,
 )
 
 MAX_HISTORY_DISPLAY    = 300
@@ -77,7 +80,11 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 @st.cache_resource
 def load_resources(model_path: str):
     try:
-        model   = load_neutron_model(model_path)
+        if model_path.endswith(".pkl"):
+            import joblib
+            model = joblib.load(model_path)
+        else:
+            model = load_neutron_model(model_path)
         scalers = load_inference_scalers()
         return model, scalers
     except Exception as e:
@@ -114,9 +121,10 @@ def prepare_row(rod_komp: float, rod_peng: float,
                 power_kw: float) -> np.ndarray:
     """Membuat satu baris data mentah dengan S-Curve."""
     import numpy as np
-    # Transformasi S-Curve (Sinus Kuadrat) — HARUS IDENTIK dengan preprocessing.py
-    rod_komp_eff = float(np.sin((rod_komp / 100.0) * (np.pi / 2)) ** 2)
-    rod_peng_eff = float(np.sin((rod_peng / 100.0) * (np.pi / 2)) ** 2)
+    # Transformasi interpolasi nilai aktual reaktivitas (Rod Worth)
+    # HARUS IDENTIK dengan preprocessing.py
+    rod_komp_eff = float(get_rod_worth(rod_komp, rod_id=2))
+    rod_peng_eff = float(get_rod_worth(rod_peng, rod_id=1))
     
     return np.array([
         float(rod_komp_eff),
@@ -129,14 +137,6 @@ def prepare_row(rod_komp: float, rod_peng: float,
     ])
 
 
-def get_expected_power(rod_komp: float, rod_peng: float) -> float:
-    """Menghitung estimasi ekuilibrium daya (kW) berdasarkan kalibrasi rod worth.
-    
-    Data ini diturunkan dari pivot table rata-rata daya steady-state reaktor
-    pada data training asli BRIN Kartini.
-    """
-    if rod_komp < 45.0 or rod_peng < 25.0:
-        return 0.0
     
     # Rod komp memiliki pengaruh reaktivitas lebih dominan (bobot 70%)
     R_comb = 0.7 * rod_komp + 0.3 * rod_peng
@@ -165,9 +165,10 @@ def predict_one_step(
     last_row   = input_buffer[-1]
     prev_power_kw = float(last_row[-1])
     
-    # Transformasi S-Curve (Sinus Kuadrat) — HARUS IDENTIK dengan preprocessing.py
-    rod_komp_eff = float(np.sin((rod_komp / 100.0) * (np.pi / 2)) ** 2)
-    rod_peng_eff = float(np.sin((rod_peng / 100.0) * (np.pi / 2)) ** 2)
+    # Transformasi interpolasi nilai aktual reaktivitas (Rod Worth)
+    # HARUS IDENTIK dengan preprocessing.py
+    rod_komp_eff = float(get_rod_worth(rod_komp, rod_id=2))
+    rod_peng_eff = float(get_rod_worth(rod_peng, rod_id=1))
     
     delta_komp = float(rod_komp_eff - last_row[0])
     delta_peng = float(rod_peng_eff - last_row[1])
@@ -186,71 +187,7 @@ def predict_one_step(
 
     power_pred_kw = reconstruct_absolute_power(prev_power_kw, delta_power_kw, MAX_DELTA_PER_STEP)
 
-    # =========================================================================
-    # LOGIKA DEAD BAND & SCRAM (SHUTDOWN)
-    # =========================================================================
-    # Jika kedua batang kendali masuk area dead band (< 5.0%),
-    # reaktor dianggap SCRAM / shutdown. Daya harus turun drastis menuju 0.
-    # Model LSTM lambat turun karena MAX_DELTA_PER_STEP, jadi kita override.
-    DEAD_BAND = 5.0
-    if rod_komp < DEAD_BAND and rod_peng < DEAD_BAND:
-        # Mensimulasikan SCRAM drop: daya turun eksponensial (misal 80% per detik)
-        power_pred_kw = prev_power_kw * 0.2
-        if power_pred_kw < 0.01:
-            power_pred_kw = 0.0
-
-    # =========================================================================
-    # LOGIKA START-UP KICK (PHYSICS-INFORMED)
-    # =========================================================================
-    # Masalah: setelah SCRAM, context window LSTM berisi 90 baris histori
-    # "rod=0, daya=0". Akibatnya, meski operator menarik batang kendali
-    # tinggi, LSTM tetap memprediksi daya mendekati nol karena "ingatan" SCRAM.
-    #
-    # Solusi: jika kedua batang sudah ditarik cukup tinggi (operator bermaksud
-    # start-up) namun daya masih "macet" di bawah threshold, terapkan kenaikan
-    # eksponensial kecil (5% per langkah) untuk memberi "momentum" awal.
-    # Begitu daya melampaui STARTUP_KICK_THRESHOLD, kontrol diserahkan penuh
-    # kembali ke model LSTM. Pendekatan ini merepresentasikan fisika nyata:
-    # "approach to critical" saat start-up reaktor selalu dipandu operator.
-    STARTUP_ROD_MIN       = 30.0   # kedua batang harus sudah ditarik > 30%
-    STARTUP_KICK_THRESHOLD = 5.0   # kW — daya dianggap "macet" di bawah ini
-    STARTUP_KICK_RATE      = 1.05  # +5% daya per langkah (eksponensial lambat)
-
-    if (rod_komp > STARTUP_ROD_MIN
-            and rod_peng > STARTUP_ROD_MIN
-            and prev_power_kw < STARTUP_KICK_THRESHOLD
-            and rod_komp >= DEAD_BAND
-            and rod_peng >= DEAD_BAND):
-        kicked = prev_power_kw * STARTUP_KICK_RATE if prev_power_kw > 0.01 else 0.05
-        # Hanya override jika hasil kick lebih besar dari prediksi LSTM
-        # sehingga kita tidak menekan prediksi yang sudah benar ke atas
-        power_pred_kw = max(power_pred_kw, kicked)
-
-    # =========================================================================
-    # LOGIKA EQUILIBRIUM ASSIST (PHYSICS-INFORMED)
-    # =========================================================================
-    # Masalah: Model LSTM cenderung terjebak dalam "momentum trap" (OOD state)
-    # jika daya berada jauh di bawah tingkat ekuilibrium fisikanya. Daya malah
-    # merayap turun walaupun posisi rod dipasang tinggi (misal rk=74, rp=56).
-    #
-    # Solusi: Jika daya aktual saat ini jauh di bawah tingkat ekuilibrium untuk
-    # posisi rod saat ini, dan operator tidak sedang menurunkan rod (delta >= -0.01),
-    # maka paksa kenaikan delta log-power positif lambat (+0.8% per langkah)
-    # untuk membantu model naik ke zona distribusi training yang sesuai.
-    expected_power = get_expected_power(rod_komp, rod_peng)
-    if (expected_power > 0.0 
-            and prev_power_kw < (expected_power - 5.0)
-            and delta_komp >= -0.01
-            and delta_peng >= -0.01
-            and rod_komp >= DEAD_BAND
-            and rod_peng >= DEAD_BAND):
-        # Jika daya di atas threshold kick awal tapi masih jauh dari ekuilibrium,
-        # bantu dorong naik jika model memprediksi turun/mandek.
-        min_delta_log = 0.008  # ~+0.8% daya per langkah
-        if delta_power_kw < min_delta_log:
-            delta_power_kw = min_delta_log
-            # Hitung ulang power_pred_kw dengan delta yang baru
-            power_pred_kw = reconstruct_absolute_power(prev_power_kw, delta_power_kw, MAX_DELTA_PER_STEP)
+    power_pred_kw = apply_physics_overrides(prev_power_kw, power_pred_kw, rod_komp_eff, rod_peng_eff, delta_komp, delta_peng, delta_power_kw)
 
     new_row    = prepare_row(rod_komp, rod_peng, delta_komp, delta_peng, power_pred_kw)
     new_buffer = np.roll(input_buffer, -1, axis=0)
@@ -278,7 +215,7 @@ def predict_forward(
 with st.sidebar:
     st.header("🤖 Model Selector")
     import glob
-    available_models = sorted(glob.glob("models/*.keras"))
+    available_models = sorted(glob.glob("models/*.keras") + glob.glob("models/*.pkl"))
     model_names = [Path(p).name for p in available_models]
     if not model_names:
         model_names = ["neutron_best.keras"]
@@ -286,7 +223,7 @@ with st.sidebar:
     # Pilih default index ke model balanced jika ada
     default_idx = 0
     for idx, name in enumerate(model_names):
-        if "balanced" in name:
+        if "empirical" in name:
             default_idx = idx
             break
             
@@ -294,7 +231,7 @@ with st.sidebar:
         "Pilih Model LSTM (.keras)",
         options=model_names,
         index=default_idx,
-        help="Arahkan ke model balanced setelah Anda selesai melakukan retrain."
+        help="Pastikan memilih model terbaru yang menggunakan fitur physics-informed (empirical rod)."
     )
     MODEL_PATH = str(Path("models") / selected_model)
     
@@ -302,6 +239,11 @@ with st.sidebar:
     st.header("🎮 Ruang Kendali")
     
     # Session States untuk Sliders
+    if st.session_state.get("trigger_scram_ui", False):
+        st.session_state["rk_slider"] = 0.0
+        st.session_state["rp_slider"] = 0.0
+        st.session_state["trigger_scram_ui"] = False
+
     if "rk_slider" not in st.session_state: st.session_state["rk_slider"] = 70.0
     if "rp_slider" not in st.session_state: st.session_state["rp_slider"] = 50.0
 
@@ -391,11 +333,11 @@ try:
     _model_name_clean = Path(MODEL_PATH).stem
     # Hapus suffix '_best' jika ada
     _metrics_stem = _model_name_clean.replace("_best", "")
-    _metrics_path = Path("results") / f"{_metrics_stem}_metrics.json"
-    
+    _metrics_path = Path("results/training") / f"{_metrics_stem}_metrics.json"
+
     # Fallback ke metrics bawaan jika file spesifik tidak ditemukan
     if not _metrics_path.exists():
-        _metrics_path = Path("results/neutron_metrics.json")
+        _metrics_path = Path("results/training/neutron_metrics.json")
         
     with open(_metrics_path, "r", encoding="utf-8") as f:
         _metrics = json.load(f)
@@ -414,8 +356,8 @@ if st.session_state["input_buffer"] is None:
         # Gunakan buffer nyata dari preprocessing — distribusi identik dengan training
         # Timpa baris terakhir dengan posisi rod saat ini agar konteks relevan
         init_buffer = seed_buffer.copy()
-        rod_komp_eff = float(np.sin((rod_komp / 100.0) * (np.pi / 2)) ** 2)
-        rod_peng_eff = float(np.sin((rod_peng / 100.0) * (np.pi / 2)) ** 2)
+        rod_komp_eff = float(get_rod_worth(rod_komp, rod_id=2))
+        rod_peng_eff = float(get_rod_worth(rod_peng, rod_id=1))
         # Pertahankan power_lag dari seed (real), hanya update posisi rod
         init_buffer[-1, 0] = rod_komp_eff
         init_buffer[-1, 1] = rod_peng_eff
@@ -444,19 +386,32 @@ if st.session_state["is_running"]:
     power_t1, new_buffer = predict_one_step(
         model, scalers, st.session_state["input_buffer"], rod_komp, rod_peng
     )
+    
+    # ── Deteksi SCRAM Otomatis dari Model ──
+    from src.predict import apply_physics_overrides
+    scrammed = getattr(apply_physics_overrides, "scram_triggered", False)
+    if scrammed:
+        st.session_state["trigger_scram_ui"] = True
+        
+    rod_komp_logged = 0.0 if scrammed else rod_komp
+    rod_peng_logged = 0.0 if scrammed else rod_peng
+
     tick = st.session_state["tick"] + 1
     st.session_state["tick"]        = tick
     st.session_state["input_buffer"] = new_buffer
     st.session_state["power_history"].append(float(power_t1))
-    st.session_state["rod_komp_history"].append(float(rod_komp))
-    st.session_state["rod_peng_history"].append(float(rod_peng))
+    st.session_state["rod_komp_history"].append(float(rod_komp_logged))
+    st.session_state["rod_peng_history"].append(float(rod_peng_logged))
     st.session_state["time_history"].append(datetime.datetime.now())
 
     # ── Tulis baris baru ke file log di disk (append) ─────────────────────
     # File ini menyimpan SEMUA data sejak awal, tidak terpotong oleh MAX_HISTORY_DISPLAY
     if st.session_state.get("log_initialized"):
         with open(st.session_state["log_file"], "a", encoding="utf-8") as f:
-            f.write(f"{tick},{tick * 2},{rod_komp},{rod_peng},{power_t1:.3f}\n")
+            f.write(f"{tick},{tick * 2},{rod_komp_logged},{rod_peng_logged},{power_t1:.3f}\n")
+
+    if scrammed:
+        st.rerun()
 
     # ── Batasi buffer tampilan grafik (performa) ───────────────────────────
     if len(st.session_state["power_history"]) > MAX_HISTORY_DISPLAY:

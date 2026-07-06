@@ -66,3 +66,6 @@ models/**/*.tflite
 #results/**/*.jpeg
 results/**/*.svg
 results/**/*.pdf
+
+# Local simulation logs
+results/simulasi_logs/histori_*.csv

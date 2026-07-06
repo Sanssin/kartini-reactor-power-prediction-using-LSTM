@@ -15,14 +15,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 import tensorflow as tf
 
-from model import build_lstm_model, count_parameters, save_model_summary
+from model import build_lstm_model
 from preprocessing import load_splits, load_scaler, TARGET_SCALER_PATH
 from runtime_env import (
     BASE_DIR,
     DATA_DIR,
     IS_COLAB,
     MODEL_DIR,
-    RESULT_DIR,
+    TRAINING_DIR,
     SPLITS_DIR,
     enable_gpu_memory_growth,
     enable_mixed_precision,
@@ -43,9 +43,10 @@ tf.random.set_seed(SEED)
 # Konfigurasi
 # ---------------------------------------------------------------------------
 
-EPOCHS          = 20
+EPOCHS          = 100
 BATCH_SIZE      = 64
-PATIENCE        = 15    # untuk EarlyStopping
+PATIENCE        = 25    # untuk EarlyStopping
+
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -277,7 +278,8 @@ def run_training_pipeline(model_name: str = "neutron") -> None:
     enable_gpu_memory_growth()
     enable_mixed_precision()
     verify_setup()
-    RESULT_DIR.mkdir(parents=True, exist_ok=True)
+    # Pastikan direktori output ada
+    TRAINING_DIR.mkdir(parents=True, exist_ok=True)
 
     splits = load_splits(SPLITS_DIR)
     X_train, y_train = splits["X_train"], splits["y_train"]
@@ -290,12 +292,10 @@ def run_training_pipeline(model_name: str = "neutron") -> None:
     sample_weights = compute_sample_weights(y_train_unscaled)
 
     model = build_lstm_model(input_shape=input_shape)
-    param_info = count_parameters(model)
+    total_params = model.count_params()
     logger.info(
-        "Parameter model: trainable=%s, non_trainable=%s, total=%s",
-        param_info["trainable"],
-        param_info["non_trainable"],
-        param_info["total"],
+        "Parameter model: total=%s",
+        total_params,
     )
 
     history = train_model(
@@ -310,16 +310,17 @@ def run_training_pipeline(model_name: str = "neutron") -> None:
         sample_weight=sample_weights,
     )
 
-    history_path = RESULT_DIR / f"{model_name}_training_history.json"
-    plot_path = RESULT_DIR / f"{model_name}_loss_curve.png"
-    summary_path = RESULT_DIR / f"{model_name}_model_summary.txt"
+    history_path = TRAINING_DIR / f"{model_name}_training_history.json"
+    plot_path = TRAINING_DIR / f"{model_name}_loss_curve.png"
+    summary_path = TRAINING_DIR / f"{model_name}_model_summary.txt"
     save_training_history(history, history_path)
     plot_training_history(history, plot_path)
-    save_model_summary(model, summary_path)
+    with open(summary_path, "w", encoding="utf-8") as f:
+        model.summary(print_fn=lambda x: f.write(x + "\n"))
 
     logger.info("Model terbaik tersedia di: %s", MODEL_DIR / f"{model_name}_best.keras")
     logger.info("=== Pipeline training selesai ===")
 
 
 if __name__ == "__main__":
-    run_training_pipeline(model_name="neutron_balanced")
+    run_training_pipeline(model_name="neutron_empirical_rod")

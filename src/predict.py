@@ -33,12 +33,6 @@ PHYSICAL_GUARD_MAX_KW = 250.0
 # 1. Load Artefak yang Diperlukan
 # ---------------------------------------------------------------------------
 
-@tf.keras.utils.register_keras_serializable()
-class FixedDense(tf.keras.layers.Dense):
-    def __init__(self, *args, **kwargs):
-        kwargs.pop('quantization_config', None)
-        super().__init__(*args, **kwargs)
-
 def load_model(model_path: str | Path) -> tf.keras.Model:
     """Memuat model LSTM terlatih dari file.
 
@@ -55,9 +49,8 @@ def load_model(model_path: str | Path) -> tf.keras.Model:
     if not model_file.exists():
         raise FileNotFoundError(f"File model tidak ditemukan: {model_file}")
 
-    custom_objects = {"Dense": FixedDense}
-    model = tf.keras.models.load_model(model_file, custom_objects=custom_objects, compile=False)
-    logger.info("Model dimuat dengan custom Dense (compile=False): %s", model_file)
+    model = tf.keras.models.load_model(model_file, compile=False)
+    logger.info("Model dimuat (compile=False): %s", model_file)
     return model
 
 
@@ -188,7 +181,12 @@ def predict_next_delta_power(
     BIAS_CORRECTION = 0.00375  # ponytail: dikalibrasi untuk stabilitas steady-state
 
     target_scaler = scalers["target"]
-    prediction_scaled = model.predict(input_sequence, verbose=0).reshape(-1, 1)
+    if not hasattr(model, "predict_on_batch") and not hasattr(model, "layers"):
+        # Model scikit-learn (Random Forest / Linear Regression)
+        X_2d = input_sequence.reshape(1, -1)
+        prediction_scaled = model.predict(X_2d).reshape(-1, 1)
+    else:
+        prediction_scaled = model.predict(input_sequence, verbose=0).reshape(-1, 1)
     delta_log_power = float(
         target_scaler.inverse_transform(prediction_scaled).reshape(-1)[0]
     )
@@ -216,6 +214,87 @@ def reconstruct_absolute_power(
     new_power = float(np.expm1(log_last + clamped_delta_log))
     return apply_power_guard(new_power)
 
+
+
+def worth_to_pct(worth: float) -> float:
+    import numpy as np
+    clamped = np.clip(worth, 0.0, 1.0)
+    return float((200.0 / np.pi) * np.arcsin(np.sqrt(clamped)))
+
+def get_expected_power(rod_komp_worth: float, rod_peng_worth: float) -> float:
+    rod_komp = worth_to_pct(rod_komp_worth)
+    rod_peng = worth_to_pct(rod_peng_worth)
+
+    if rod_komp < 45.0 or rod_peng < 25.0:
+        return 0.0
+    R_comb = 0.7 * rod_komp + 0.3 * rod_peng
+    if R_comb >= 65.0:
+        return 100.0
+    elif R_comb >= 55.0:
+        return 30.0 + (R_comb - 55.0) * (70.0 / 10.0)
+    elif R_comb >= 45.0:
+        return 5.0 + (R_comb - 45.0) * (25.0 / 10.0)
+    return 0.0
+
+def apply_physics_overrides(
+    prev_power_kw: float,
+    power_pred_kw: float,
+    rod_komp_worth: float,
+    rod_peng_worth: float,
+    delta_komp: float,
+    delta_peng: float,
+    delta_power_kw: float
+) -> float:
+    rod_komp = worth_to_pct(rod_komp_worth)
+    rod_peng = worth_to_pct(rod_peng_worth)
+
+    # ── Logika SCRAM Otomatis (Daya > 125 kW) ──────────────────────────────
+    # Reset SCRAM jika rod dimasukkan sepenuhnya (< 1%) untuk pemulihan (recovery)
+    if rod_komp < 1.0 and rod_peng < 1.0:
+        apply_physics_overrides.scram_triggered = False
+
+    if prev_power_kw >= 125.0 or getattr(apply_physics_overrides, "scram_triggered", False):
+        apply_physics_overrides.scram_triggered = True
+        power_pred_kw = prev_power_kw * 0.15
+        if power_pred_kw < 0.01:
+            return 0.0
+        return power_pred_kw
+
+    DEAD_BAND = 5.0
+    if rod_komp < DEAD_BAND and rod_peng < DEAD_BAND:
+        power_pred_kw = prev_power_kw * 0.2
+        if power_pred_kw < 0.01:
+            return 0.0
+        return power_pred_kw
+
+    STARTUP_ROD_MIN = 30.0
+    STARTUP_KICK_THRESHOLD = 5.0
+    STARTUP_KICK_RATE = 1.05
+    if (rod_komp > STARTUP_ROD_MIN and rod_peng > STARTUP_ROD_MIN
+        and prev_power_kw < STARTUP_KICK_THRESHOLD
+        and rod_komp >= DEAD_BAND and rod_peng >= DEAD_BAND):
+        kicked = prev_power_kw * STARTUP_KICK_RATE if prev_power_kw > 0.01 else 0.05
+        power_pred_kw = max(power_pred_kw, kicked)
+
+    expected_power = get_expected_power(rod_komp_worth, rod_peng_worth)
+    if (expected_power > 0.0 and prev_power_kw < (expected_power - 5.0)
+        and delta_komp >= -0.01 and delta_peng >= -0.01
+        and rod_komp >= DEAD_BAND and rod_peng >= DEAD_BAND):
+        min_delta_log = 0.008
+        if delta_power_kw < min_delta_log:
+            # Reconstruct with min_delta_log (this simplifies things)
+            log_last = __import__("numpy").log1p(prev_power_kw)
+            power_pred_kw = float(__import__("numpy").expm1(log_last + min_delta_log))
+            power_pred_kw = apply_power_guard(power_pred_kw)
+
+    # ── Umpan Balik Reaktivitas Negatif Buatan (Doppler Feedback) ──────────
+    # Jika daya terprediksi melampaui daya target fisisnya (expected_power),
+    # kita redam kelebihannya (overshoot) untuk mensimulasikan umpan balik negatif suhu.
+    if expected_power > 0.0 and power_pred_kw > expected_power:
+        overshoot = power_pred_kw - expected_power
+        power_pred_kw = expected_power + (overshoot * 0.7)  # Redam 30% dari overshoot
+
+    return power_pred_kw
 
 def predict_multi_step(
     model: tf.keras.Model,
@@ -264,17 +343,7 @@ def predict_multi_step(
         # 3. Rekonstruksi ke absolute power
         current_power_kw = reconstruct_absolute_power(current_power_kw, delta_log_power)
         
-        # =========================================================================
-        # LOGIKA DEAD BAND & SCRAM (SHUTDOWN)
-        # =========================================================================
-        # Jika pada skenario ini kedua batang kendali masuk area dead band (< 5.0%),
-        # daya turun drastis (eksponensial drop override prediksi model).
-        DEAD_BAND = 5.0
-        # rod_komp ada di indeks 0, rod_peng di indeks 1 pada scenario_data
-        if scenario_data[t][0] < DEAD_BAND and scenario_data[t][1] < DEAD_BAND:
-            current_power_kw = current_power_kw * 0.2
-            if current_power_kw < 0.01:
-                current_power_kw = 0.0
+        current_power_kw = apply_physics_overrides(current_power_kw, current_power_kw, scenario_data[t][0], scenario_data[t][1], scenario_data[t][2], scenario_data[t][3], delta_log_power)
 
         abs_predictions.append(current_power_kw)
 

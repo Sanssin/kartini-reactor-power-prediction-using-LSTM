@@ -1,0 +1,10 @@
+{
+    "compensation_rod_pct": {
+        "max_lag_s": 0,
+        "max_corr": 0.7699068762770991
+    },
+    "regulator_rod_pct": {
+        "max_lag_s": 0,
+        "max_corr": 0.853448955532501
+    }
+}

@@ -20,7 +20,7 @@ from preprocessing import load_scaler, load_splits
 from runtime_env import (
     MODEL_DIR,
     PROCESSED_DIR,
-    RESULT_DIR,
+    TRAINING_DIR,
     SPLITS_DIR,
     enable_gpu_memory_growth,
     ensure_directories,
@@ -252,7 +252,7 @@ def run_evaluation_pipeline(model_path: str | Path, model_name: str = "neutron")
     ensure_directories()
     enable_gpu_memory_growth()
     verify_setup()
-    RESULT_DIR.mkdir(parents=True, exist_ok=True)
+    TRAINING_DIR.mkdir(parents=True, exist_ok=True)
 
     model = tf.keras.models.load_model(model_file)
     splits = load_splits(SPLITS_DIR)
@@ -290,18 +290,18 @@ def run_evaluation_pipeline(model_path: str | Path, model_name: str = "neutron")
 
     # ── Hitung Metrik pada Domain Daya Absolut (kW) ─────────────────────────
     metrics = compute_metrics(y_true=true_power_kw, y_pred=pred_power_kw)
-    save_metrics(metrics, RESULT_DIR / f"{model_name}_metrics.json")
+    save_metrics(metrics, TRAINING_DIR / f"{model_name}_metrics.json")
 
     # Juga simpan metrik delta (opsional, untuk perbandingan internal)
     metrics_delta = compute_metrics(y_true=y_true_delta_log, y_pred=y_pred_delta_log)
-    save_metrics(metrics_delta, RESULT_DIR / f"{model_name}_metrics_delta.json")
+    save_metrics(metrics_delta, TRAINING_DIR / f"{model_name}_metrics_delta.json")
     logger.info("Metrik delta (internal): RMSE=%.6f | MAE=%.6f | R²=%.6f",
                 metrics_delta["rmse"], metrics_delta["mae"], metrics_delta["r2"])
 
     # ── Visualisasi ─────────────────────────────────────────────────────────
-    plot_predictions(true_power_kw, pred_power_kw, RESULT_DIR / f"{model_name}_pred_vs_actual.png")
-    plot_scatter(true_power_kw, pred_power_kw, RESULT_DIR / f"{model_name}_scatter.png")
-    plot_residuals(true_power_kw, pred_power_kw, RESULT_DIR / f"{model_name}_residuals.png")
+    plot_predictions(true_power_kw, pred_power_kw, TRAINING_DIR / f"{model_name}_pred_vs_actual.png")
+    plot_scatter(true_power_kw, pred_power_kw, TRAINING_DIR / f"{model_name}_scatter.png")
+    plot_residuals(true_power_kw, pred_power_kw, TRAINING_DIR / f"{model_name}_residuals.png")
     logger.info("=== Evaluasi selesai: %s ===", model_name)
 
 
@@ -322,18 +322,12 @@ def evaluate_single_session(
 ) -> None:
     """Melakukan prediksi dan evaluasi pada satu sesi spesifik.
     Termasuk membuat visualisasi prediksi vs aktual.
-
-    Args:
-        session_id: ID Sesi (contoh: '2022_03_30_sub0').
-        model_path: Path ke model terlatih.
-        merged_data_path: Path ke dataset merged.
     """
     import pandas as pd
     from preprocessing import (
         load_merged_data, filter_operational_power, clean_data,
-        compute_delta_features, create_sequences_for_session,
-        FEATURE_COLS, TARGET_COL, SESSION_COL, TIME_COL, SEQUENCE_LENGTH,
-        IDX_ROD_COLS, IDX_DELTA_COLS, IDX_REACT_COLS, IDX_POWER_LAG_COL
+        compute_delta_features, create_sequences_for_session, apply_global_scaling,
+        FEATURE_COLS, TARGET_COL, SESSION_COL, TIME_COL, SEQUENCE_LENGTH
     )
     from predict import load_inference_scalers
     
@@ -356,63 +350,29 @@ def evaluate_single_session(
 
     logger.info(f"Sesi: {session_id} | Baris: {len(df_sesi)} | Rentang: {df_sesi[TIME_COL].min()} -> {df_sesi[TIME_COL].max()}")
     
-    scalers = load_inference_scalers()
-    model = tf.keras.models.load_model(model_file)
-    
     input_cols = FEATURE_COLS + [TARGET_COL]
     data_raw = df_sesi[input_cols].to_numpy(dtype=float)
-
-    # ── Scale fitur untuk X (PERSIS seperti apply_global_scaling di preprocessing) ──
-    # Kolom power_lag (kolom terakhir) di-scale dengan power_lag_scaler untuk INPUT model.
-    # CATATAN: kolom terakhir TIDAK di-scale dengan target_scaler di sini,
-    #          karena target_scaler digunakan untuk Δlog-power (y), BUKAN power absolut.
-    data_scaled = data_raw.copy()
-    data_scaled[:, IDX_ROD_COLS]      = scalers["rod"].transform(data_raw[:, IDX_ROD_COLS])
-    data_scaled[:, IDX_DELTA_COLS]    = scalers["delta"].transform(data_raw[:, IDX_DELTA_COLS])
-    data_scaled[:, IDX_REACT_COLS]    = scalers["react"].transform(data_raw[:, IDX_REACT_COLS])
-    data_scaled[:, IDX_POWER_LAG_COL] = scalers["power_lag"].transform(data_raw[:, IDX_POWER_LAG_COL])
-    # Kolom -1 (power_lag) di data_scaled kini sudah di-scale → siap jadi input X model
-
-    # ── Bangun X dan y SECARA TERPISAH (seperti pipeline training) ──────────────
-    n = len(data_raw)
-    n_seqs = n - SEQUENCE_LENGTH
-    if n_seqs <= 0:
+    
+    X_sesi, y_sesi = create_sequences_for_session(data_raw, SEQUENCE_LENGTH)
+    if len(X_sesi) == 0:
         logger.error("Sesi terlalu pendek untuk sequence length yang diminta.")
         return
+    
+    scalers = load_inference_scalers()
+    scaled_splits = apply_global_scaling({"X_test": X_sesi, "y_test": y_sesi}, scalers)
+    X_sesi_scaled, y_scaled = scaled_splits["X_test"], scaled_splits["y_test"]
 
-    X_list, y_list = [], []
-    for i in range(n_seqs):
-        # X: fitur scaled (termasuk power_lag scaled di kolom terakhir)
-        X_list.append(data_scaled[i : i + SEQUENCE_LENGTH, :])
-        # y: Δlog dari RAW power kW — identik dengan cara training di preprocessing.py
-        p_t1 = float(data_raw[i + SEQUENCE_LENGTH,     -1])
-        p_t0 = float(data_raw[i + SEQUENCE_LENGTH - 1, -1])
-        y_list.append(np.log1p(max(p_t1, 0.0)) - np.log1p(max(p_t0, 0.0)))
+    model = tf.keras.models.load_model(model_file)
+    y_pred_scaled = model.predict(X_sesi_scaled, verbose=0)
+    y_pred_delta_log = scalers["target"].inverse_transform(y_pred_scaled.reshape(-1, 1)).reshape(-1)
 
-    X_sesi          = np.array(X_list, dtype=np.float32)
-    y_delta_log_raw = np.array(y_list, dtype=np.float32)   # Δlog(power_kw) — belum di-scale
-
-    # Scale y dengan target_scaler (sama seperti training)
-    y_scaled = scalers["target"].transform(y_delta_log_raw.reshape(-1, 1)).reshape(-1)
-
-    # ── Prediksi ─────────────────────────────────────────────────────────────────
-    y_pred_scaled    = model.predict(X_sesi, verbose=0)
-    y_pred_delta_log = scalers["target"].inverse_transform(
-        y_pred_scaled.reshape(-1, 1)
-    ).reshape(-1)
-    y_true_delta_log = y_delta_log_raw   # sudah dalam satuan Δlog(kW), tidak perlu inverse
-
-    # ── Rekonstruksi ke Daya Absolut (kW) ────────────────────────────────────────
-    # P_pred = expm1(log1p(P_lag_raw) + Δlog_pred)
-    # P_true = daya terukur sesungguhnya (kolom terakhir data_raw)
     power_lag_raw = data_raw[SEQUENCE_LENGTH - 1 : -1, -1]
-    log_last      = np.log1p(np.clip(power_lag_raw, 0.0, None))
+    log_last = np.log1p(np.clip(power_lag_raw, 0.0, None))
 
     pred_power_kw = np.clip(np.expm1(log_last + y_pred_delta_log), 0.0, 250.0)
-    true_power_kw = data_raw[SEQUENCE_LENGTH:, -1]   # ground truth = pengukuran nyata
+    true_power_kw = data_raw[SEQUENCE_LENGTH:, -1]
 
     metrics = compute_metrics(y_true=true_power_kw, y_pred=pred_power_kw)
-
     time_min = np.arange(len(true_power_kw)) * 2 / 60
 
     plt.figure(figsize=(14, 4))
@@ -429,6 +389,10 @@ def evaluate_single_session(
     plt.legend()
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
+    plot_file = TRAINING_DIR / f"single_session_{session_id}.png"
+    plt.savefig(plot_file, dpi=150)
+    logger.info(f"Plot sesi tunggal disimpan ke: {plot_file}")
     plt.show()
+
 
 
