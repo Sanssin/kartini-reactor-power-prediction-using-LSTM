@@ -50,7 +50,7 @@ tf.random.set_seed(SEED)
 # Untuk training mendalam (1000 Epoch):
 #   - EPOCHS = 1000
 #   - PATIENCE = 50 s.d 80
-EPOCHS          = 20
+EPOCHS          = 100
 BATCH_SIZE      = 64
 PATIENCE        = 30    # untuk EarlyStopping
 
