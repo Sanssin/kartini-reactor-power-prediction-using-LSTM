@@ -63,7 +63,7 @@ data/raw/ → preprocessing.py → data/splits/
                                      ↓
                                  model.py
                                      ↓
-                                 train.py → models/*.h5
+                                 train.py → models/*.keras
                                      ↓
                                  evaluate.py → results/
                                      ↓
@@ -161,7 +161,7 @@ from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint, ReduceLRO
 
 callbacks = [
     EarlyStopping(monitor='val_loss', patience=10, restore_best_weights=True),
-    ModelCheckpoint('models/lstm_best.h5', monitor='val_loss', save_best_only=True),
+    ModelCheckpoint('models/lstm_best.keras', monitor='val_loss', save_best_only=True),
     ReduceLROnPlateau(monitor='val_loss', factor=0.5, patience=5, min_lr=1e-6)
 ]
 ```
@@ -173,7 +173,7 @@ callbacks = [
 - Always use **relative paths** from project root — never absolute paths
 - Raw data is **read-only** — never write to `data/raw/`
 - Processed outputs go to `data/processed/` or `data/splits/`
-- Saved models go to `models/` with version suffix (e.g., `lstm_v1.h5`)
+- Saved models go to `models/` with version suffix (e.g., `lstm_v1.keras`)
 - Plots and metrics go to `results/`
 
 ---

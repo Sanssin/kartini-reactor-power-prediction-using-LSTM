@@ -57,14 +57,14 @@ OPERATIONAL_MAX = 100    # batas operasi administratif saat ini
 #   - Lebih banyak sequences per sesi (meningkatkan diversity training)
 #   - Training lebih cepat
 #   - Cross-correlation menunjukkan lag terpanjang bermakna ≈ 0 detik
-SEQUENCE_LENGTH = 10     # 60 × 2s = 2 menit konteks historis (Rekomendasi EDA)
+SEQUENCE_LENGTH = 90     # 90 × 2s = 3 menit konteks historis
 RESAMPLE_FREQ = '2s'  # Interval resampling 2 detik
 GAP_THRESHOLD       = pd.Timedelta(minutes=30)  # Pecah sesi jika gap > 30 menit
 ZERO_POWER_CONTEXT = 10    # Baris zero-power yang disisakan di awal (sebelum daya naik)
                             # dan di akhir (setelah daya turun) setiap sub-sesi.
                             # Nilai 10 × 2s = 20 detik konteks, cukup untuk mencakup
                             # jeda ~30 detik antara gerakan rod pertama dan respons daya.
-MIN_SESSION_ROWS = 13     # harus > SEQUENCE_LENGTH + buffer (60 + 5)
+MIN_SESSION_ROWS = 95     # harus > SEQUENCE_LENGTH + buffer (90 + 5)
 DELTA_CLIP_BOUND    = 1.0    # batas maksimum laju perubahan rod (pct/2s)
 TEST_SIZE           = 0.2   # proporsi sesi untuk test
 VAL_SIZE            = 0.1   # proporsi sesi untuk validasi

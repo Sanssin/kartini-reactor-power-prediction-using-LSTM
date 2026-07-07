@@ -43,9 +43,16 @@ tf.random.set_seed(SEED)
 # Konfigurasi
 # ---------------------------------------------------------------------------
 
-EPOCHS          = 100
+# --- SETELAN EPOCH & PATIENCE ---
+# Untuk training cepat (100 Epoch):
+#   - EPOCHS = 100
+#   - PATIENCE = 30
+# Untuk training mendalam (1000 Epoch):
+#   - EPOCHS = 1000
+#   - PATIENCE = 50 s.d 80
+EPOCHS          = 20
 BATCH_SIZE      = 64
-PATIENCE        = 25    # untuk EarlyStopping
+PATIENCE        = 30    # untuk EarlyStopping
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
@@ -86,8 +93,12 @@ def get_callbacks(model_checkpoint_path: str | Path) -> list[tf.keras.callbacks.
         tf.keras.callbacks.ReduceLROnPlateau(
             monitor="val_loss",
             factor=0.5,
-            patience=5,
+            # --- SETELAN LR PATIENCE ---
+            # Setel ke 15 untuk 100 Epoch.
+            # Setel ke 20 s.d 25 untuk 1000 Epoch.
+            patience=15,
             min_lr=1e-6,
+            verbose=1,
         ),
     ]
     return callbacks
@@ -323,4 +334,4 @@ def run_training_pipeline(model_name: str = "neutron") -> None:
 
 
 if __name__ == "__main__":
-    run_training_pipeline(model_name="neutron_empirical_rod")
+    run_training_pipeline(model_name="neutron_empirical_rod_100")

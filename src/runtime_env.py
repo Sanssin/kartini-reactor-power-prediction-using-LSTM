@@ -16,23 +16,7 @@ IS_COLAB = "COLAB_GPU" in os.environ
 COLAB_BASE_DIR = Path("/content/drive/MyDrive/lstm")
 
 
-def find_local_project_root(start_path: Path | None = None) -> Path:
-    """Menemukan root project lokal dari lokasi file saat ini.
-
-    Args:
-        start_path: Path awal untuk memulai pencarian ke parent directory.
-
-    Returns:
-        Path root project yang memiliki marker `src/` dan `README.md`.
-    """
-    current_path = (start_path or Path(__file__).resolve()).resolve()
-    for candidate in [current_path.parent, *current_path.parents]:
-        if (candidate / "src").exists() and (candidate / "README.md").exists():
-            return candidate
-    return current_path.parent
-
-
-BASE_DIR = COLAB_BASE_DIR if IS_COLAB else find_local_project_root()
+BASE_DIR = COLAB_BASE_DIR if IS_COLAB else Path(__file__).resolve().parents[1]
 DATA_DIR = BASE_DIR / "data"
 RAW_DIR = DATA_DIR / "raw"
 PROCESSED_DIR = DATA_DIR / "processed"
