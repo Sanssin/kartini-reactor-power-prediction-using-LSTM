@@ -69,3 +69,9 @@ results/**/*.pdf
 
 # Local simulation logs
 results/simulasi_logs/histori_*.csv
+
+# PyInstaller / Executables
+build/
+dist/
+*.spec
+*.exe
