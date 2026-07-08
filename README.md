@@ -52,6 +52,7 @@ Detail perbandingan tersedia di notebook `03_baseline_models.ipynb`.
 ```text
 kartini-reactor-power-prediction-using-LSTM/
 ├── app.py                    # Simulator interaktif Streamlit
+├── run_simulasi.py           # Entrypoint pembungkus Executable (.exe)
 ├── data/
 │   ├── raw/                  # Data mentah (read-only)
 │   ├── processed/            # Data terproses & scaler (.pkl)
@@ -107,3 +108,13 @@ python src/predict.py
 # 6. Menjalankan Simulator Interaktif
 streamlit run app.py
 ```
+
+## Deployment (.exe)
+Anda dapat mem-paketkan simulator interaktif menjadi satu file `.exe` yang bisa dijalankan di komputer Windows tanpa memerlukan Python/TensorFlow terinstal.
+
+1. Gunakan terminal Windows (Command Prompt / PowerShell).
+2. Aktifkan Virtual Environment khusus Windows Anda dan jalankan perintah:
+```bash
+pyinstaller --onefile --add-data "app.py;." --add-data "models;models" --add-data "data;data" --add-data "src;src" --add-data "results;results" --collect-all streamlit run_simulasi.py
+```
+3. Tunggu hingga proses selesai, file aplikasi akan berada di dalam folder `dist/` bernama `run_simulasi.exe`.
