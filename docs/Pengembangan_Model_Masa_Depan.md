@@ -1,81 +1,63 @@
 # Pengembangan Model Masa Depan (Future Model Developments)
 
-Dokumen ini berisi peta jalan (*roadmap*) dan blueprint konseptual untuk pengembangan model kecerdasan buatan Reaktor Kartini di masa depan. Rekomendasi di bawah ini dirancang untuk meningkatkan akurasi, stabilitas fisik (*physics compliance*), keselamatan operasional, dan fungsionalitas model menuju *Digital Twin* yang sesungguhnya.
+Dokumen ini berisi peta jalan (*roadmap*) strategis untuk pengembangan lanjutan model *Deep Learning* Reaktor Kartini. Pengembangan ini tidak hanya berfokus pada akurasi statistik (seperti MAE atau RMSE), melainkan pada **kepatuhan model terhadap hukum fisika (Physics Compliance)** dan kesiapan model untuk menjadi *Digital Twin* (Kembaran Digital) kelas industri.
 
 ---
 
 ## 1. Physics-Informed Neural Networks (PINN-LSTM)
 
-### Konsep Dasar
-Saat ini, model LSTM bersifat *purely data-driven* (hanya belajar dari pola data). Pembatasan fisik reaktor (seperti daya tidak boleh negatif atau laju kenaikan daya dibatasi) dipaksa menggunakan *guardrail* manual di tingkat aplikasi (`app.py`). 
+### Konsep Masalah Saat Ini
+Model LSTM Anda saat ini murni berbasis data (*Data-Driven*). AI hanya belajar dari tren naik/turunnya data CSV, tanpa mengerti apa itu "Reaktor Nuklir". Jika AI tidak pernah melihat data anomali tertentu di masa lalu, ia bisa saja memprediksi daya menjadi **negatif (-5 kW)**, yang mana hal itu mustahil di dunia nyata. Saat ini, perlindungan tersebut masih di-koding secara paksa (manual *guardrail*) di dalam `app.py`.
 
-Pendekatan PINN menyisipkan **Persamaan Kinetika Reaktor Titik (Point Kinetics Equations)** dan koefisien umpan balik reaktivitas termal secara langsung ke dalam fungsi kerugian (*loss function*) model saat proses pelatihan.
+### Solusi PINN (Physics-Informed)
+Pendekatan PINN menyatukan **Persamaan Kinetika Reaktor Titik (Point Kinetics Equations)** langsung ke dalam otak model saat masa pelatihan (*training*).
 
-### Implementasi Teknis
-Fungsi kerugian kustom (*custom loss function*) di TensorFlow dapat dirumuskan sebagai berikut:
+Alih-alih hanya menghukum model jika tebakannya melenceng dari data asli (MSE Loss biasa), kita **menambah hukuman baru** jika tebakan model melanggar hukum fisika:
 $$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{data}} + \lambda \mathcal{L}_{\text{physics}}$$
 
-Di mana $\mathcal{L}_{\text{physics}}$ meminimalkan deviasi prediksi terhadap persamaan diferensial kinetika neutron:
+$\mathcal{L}_{\text{physics}}$ dihitung dengan memasukkan hasil prediksi daya model ($n(t)$) ke dalam turunan persamaan diferensial kinetika neutron:
 $$\frac{dn}{dt} = \frac{\rho(t) - \beta}{\Lambda} n(t) + \sum_{i=1}^{6} \lambda_i C_i(t)$$
 
-### Keuntungan
-* **Physics-Compliant:** Model secara alami akan menolak prediksi perubahan daya yang tidak realistis secara fisika.
-* **Generalisasi Lebih Tinggi:** Model dapat memprediksi kondisi transien di luar data latih (Out-of-Distribution) dengan tetap mematuhi hukum kekekalan neutron.
+**Keunggulan Mutlak:**
+Model akan menjadi sangat tangguh saat dihadapkan pada skenario ekstrim (*Out-of-Distribution*) karena insting fisika mencegahnya membuat tebakan yang tidak masuk akal, bahkan jika data pelatihannya terbatas.
 
 ---
 
-## 2. Transformer & Attention-Based Models (Informer / PatchTST)
+## 2. Transisi Penuh ke Arsitektur Transformer (Informer / PatchTST)
 
-### Konsep Dasar
-Mengganti arsitektur berulang (*recurrent*) seperti LSTM/GRU dengan mekanisme *Self-Attention* yang dirancang khusus untuk runut waktu jangka panjang, seperti arsitektur **Informer** atau **PatchTST**.
+### Konsep Masalah Saat Ini
+Sehebat apapun LSTM atau Seq2Seq, mereka tetap memproses data secara berurutan dari kiri ke kanan (sekuensial). Hal ini memakan waktu (komputasi lambat) dan rentan mengalami fenomena *Vanishing Gradient* jika *sliding window* diperpanjang dari 90 detik menjadi, misalnya, 1000 detik (15 menit).
 
-### Implementasi Teknis
-* Menggunakan representasi *patch* (mengelompokkan beberapa timestep menjadi satu token) untuk mempertahankan konteks lokal dan mengurangi beban komputasi.
-* Menerapkan *ProbSparse Self-Attention* (pada Informer) untuk memilah titik-titik waktu penting yang paling memengaruhi dinamika reaktor.
-
-### Keuntungan
-* **Long-Term Forecasting:** Sangat unggul dalam memprediksi rentang waktu yang panjang (misalnya 30 menit ke depan) tanpa mengalami penurunan gradien (*vanishing gradient*).
-* **Interpretability:** Bobot perhatian (*attention weights*) dapat divisualisasikan dalam bentuk heatmap untuk menganalisis kapan tepatnya pergerakan batang kendali mulai memicu efek reaktivitas balik yang signifikan.
+### Solusi Transformer Time-Series
+Mengganti arsitektur *Recurrent* (LSTM) sepenuhnya dengan mekanisme **Self-Attention** yang menjadi tulang punggung model LLM (seperti ChatGPT), yang khusus dimodifikasi untuk angka berurutan (*Time-Series Transformer*).
+*   **Informer (ProbSparse Attention):** Alih-alih membandingkan setiap detik dengan detik lainnya (yang sangat berat untuk RAM), Informer menyeleksi titik-titik krusial secara probabilistik. Sangat cocok untuk simulasi reaktor berdurasi panjang.
+*   **PatchTST (Patch Time Series Transformer):** Arsitektur paling modern (*State-of-the-Art*). Menggabungkan 5-10 detik data daya reaktor ke dalam satu "Patch" (Kata), lalu biarkan *Self-Attention* mencari hubungan antar "Patch" tersebut layaknya AI membaca sebuah kalimat.
 
 ---
 
-## 3. Deteksi Anomali Operasi (LSTM Autoencoder)
+## 3. Deteksi Anomali Operasi Secara Mandiri (LSTM Autoencoder)
 
 ### Konsep Dasar
-Membangun model pendamping bertipe *unsupervised learning* menggunakan **LSTM Autoencoder** yang bertugas memantau apakah reaktor sedang dioperasikan dalam kondisi aman atau berbahaya.
+Saat ini sistem menggunakan ambang batas manual (misal: jika daya > 100 kW = Peringatan). Namun, bagaimana jika daya masih 80 kW, tetapi laju kenaikannya terlalu cepat secara tidak wajar? 
 
-### Implementasi Teknis
-* **Encoder:** Mengompresi sejarah runtun waktu batang kendali dan daya menjadi vektor representasi dimensi rendah (*latent space*).
-* **Decoder:** Mencoba merekonstruksi kembali urutan data asli dari *latent space* tersebut.
-* **Metode Deteksi:** Jika kesalahan rekonstruksi (*reconstruction error*) melebihi ambang batas tertentu, berarti reaktor sedang berada dalam kondisi transien ekstrem atau tidak stabil (anomali).
+Kita dapat membangun model AI kedua (pendamping) yang disebut **LSTM Autoencoder** berjenis *Unsupervised Learning*.
 
-### Keuntungan
-* **Sistem Peringatan Dini:** Memberikan alarm peringatan kepada operator sebelum daya reaktor melewati batas kritis keselamatan atau memicu *SCRAM* otomatis.
+### Cara Kerja Teknis
+1.  **Encoder:** Melatih AI untuk mengompresi sejarah sensor normal menjadi *barcode* sempit (vektor *Latent Space*).
+2.  **Decoder:** Melatih AI merakit ulang *barcode* tersebut kembali menjadi grafik sensor normal.
+3.  **Mekanisme Deteksi:** Saat reaktor sedang berjalan, AI pendamping ini terus merekonstruksi data. Jika terjadi anomali (misal sensor rusak atau pendingin mampet), *barcode*-nya tidak akan bisa dirakit dengan sempurna oleh Decoder. Nilai kesalahan rakitan (*Reconstruction Error*) yang melonjak tajam ini akan otomatis membunyikan alarm **sebelum** daya sempat menyentuh batas bahaya 100 kW.
 
 ---
 
-## 4. Model MIMO (Multi-Input Multi-Output) Digital Twin
+## 4. Digital Twin Berbasis MIMO (Multi-Input Multi-Output)
 
 ### Konsep Dasar
-Meningkatkan model dari memprediksi parameter tunggal (daya reaktor) menjadi model yang mampu memprediksi beberapa parameter termal teras secara bersamaan (daya, suhu bahan bakar, dan suhu pendingin).
+Keselamatan reaktor nuklir sesungguhnya tidak hanya ditentukan oleh daya neutronik, melainkan oleh parameter termohidrolik (panas). Jika kita ingin membuat simulator yang sempurna, memprediksi daya saja tidak cukup.
 
-### Implementasi Teknis
-* Mengubah lapisan keluaran terakhir model (`Dense(1)`) menjadi lapisan dengan beberapa neuron keluaran (misalnya `Dense(3)` untuk daya, suhu bahan bakar IFE, dan suhu air pendingin).
-* Menyelaraskan normalisasi (*scaler*) untuk masing-masing parameter target agar proses latihan tetap seimbang.
+### Perluasan Model
+Mengubah arsitektur *Output Layer* LSTM dari sekadar menebak 1 nilai (`Dense(1)`), menjadi **memprediksi banyak indikator sekaligus (`Dense(3)`)**:
+1.  Daya Termal (kW)
+2.  Suhu Elemen Bahan Bakar / *Instrumented Fuel Element* (°C)
+3.  Suhu Air Pendingin Keluar (°C)
 
-### Keuntungan
-* **Digital Twin Sejati:** Keselamatan reaktor nuklir sesungguhnya ditentukan oleh batas termohidrolika (suhu kelongsong bahan bakar). Dengan memprediksi parameter termal ini secara *real-time*, simulator menjadi representasi reaktor nyata yang jauh lebih akurat.
-
----
-
-## 5. Pembelajaran Berjalan (Online Learning / Adaptive Prediction)
-
-### Konsep Dasar
-Menerapkan mekanisme pembaruan parameter model secara adaptif saat simulasi sedang dijalankan, memanfaatkan data operasi terbaru tanpa perlu melakukan *retrain* penuh dari awal.
-
-### Implementasi Teknis
-* Memadukan **Filter Kalman (Kalman Filter)** dengan prediksi LSTM untuk mengoreksi bias secara dinamis.
-* Melakukan *fine-tuning* terarah dengan laju pembelajaran (*learning rate*) yang sangat kecil pada batch data beberapa menit terakhir yang sedang berjalan.
-
-### Keuntungan
-* **Adaptasi terhadap Fuel Burnup:** Seiring waktu, kandungan bahan bakar reaktor mengalami penyusutan (*burnup*), yang mengubah sensitivitas batang kendali. *Online learning* menjaga model tetap akurat sepanjang siklus hidup teras reaktor tanpa intervensi manual.
+Tantangannya adalah Anda membutuhkan kumpulan data (*dataset*) dari SCADA reaktor yang mencakup suhu bahan bakar dan pendingin, serta melakukan *scaling* yang kompleks agar ketiga variabel target tersebut tidak saling mendominasi fungsi *Loss* saat pelatihan.
