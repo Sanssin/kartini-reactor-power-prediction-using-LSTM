@@ -470,27 +470,27 @@ else:
 x_forward = [last_time + datetime.timedelta(seconds=i*2) for i in range(1, n_forward_steps + 1)]
 
 with col_main:
-    st.subheader("📈 Kurva Dinamika Daya")
+    st.subheader("📈 Power Dynamics Curve")
     fig_power = go.Figure()
     fig_power.add_trace(go.Scatter(
         x=x_history, y=st.session_state["power_history"],
-        name="Daya Historis", line=dict(color="#00E5FF", width=3)
+        name="Historical Power", line=dict(color="#00E5FF", width=3)
     ))
     fig_power.add_trace(go.Scatter(
         x=[x_history[-1]] + x_forward, y=[current_power] + forward_preds,
-        name="Prediksi Masa Depan", line=dict(color="#FFC400", width=3, dash="dash")
+        name="Future Prediction", line=dict(color="#FFC400", width=3, dash="dash")
     ))
     fig_power.add_hline(y=100.0, line_dash="dot", line_color="orange", annotation_text="100 kW")
     fig_power.update_layout(
         template="plotly_dark", height=400, margin=dict(t=10, b=10, l=10, r=10),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        xaxis_title="Waktu (Jam:Menit:Detik)",
-        yaxis_title="Daya Reaktor (kW)"
+        xaxis_title="Time (HH:MM:SS)",
+        yaxis_title="Reactor Power (kW)"
     )
     st.plotly_chart(fig_power, use_container_width=True)
 
 with col_side:
-    st.subheader("🎛️ Instrumen Daya")
+    st.subheader("🎛️ Power Instrument")
     # Gauge Chart
     fig_gauge = go.Figure(go.Indicator(
         mode="gauge+number",
@@ -515,10 +515,10 @@ with col_side:
 # ==============================================================================
 # VISUALISASI BATANG KENDALI
 # ==============================================================================
-st.subheader("📉 Riwayat Posisi Batang Kendali")
+st.subheader("📉 Control Rod Position History")
 fig_rods = go.Figure()
-fig_rods.add_trace(go.Scatter(x=x_history, y=st.session_state["rod_komp_history"], name="Rod Kompensasi", line=dict(color="#CE93D8", width=2)))
-fig_rods.add_trace(go.Scatter(x=x_history, y=st.session_state["rod_peng_history"], name="Rod Pengatur", line=dict(color="#80CBC4", width=2)))
+fig_rods.add_trace(go.Scatter(x=x_history, y=st.session_state["rod_komp_history"], name="Compensation Rod", line=dict(color="#CE93D8", width=2)))
+fig_rods.add_trace(go.Scatter(x=x_history, y=st.session_state["rod_peng_history"], name="Regulating Rod", line=dict(color="#80CBC4", width=2)))
 fig_rods.update_layout(template="plotly_dark", height=250, yaxis_range=[0, 100], margin=dict(t=10, b=10))
 st.plotly_chart(fig_rods, use_container_width=True)
 
@@ -529,10 +529,10 @@ st.plotly_chart(fig_rods, use_container_width=True)
 c_table, c_download = st.columns([7, 3])
 
 with c_table:
-    with st.expander("Tampilkan Angka Prediksi ke Depan"):
+    with st.expander("Show Future Prediction Numbers"):
         df_pred = pd.DataFrame({
-            "Waktu": [t.strftime("%H:%M:%S") for t in x_forward],
-            "Prediksi Daya (kW)": [round(float(p), 3) for p in forward_preds],
+            "Time": [t.strftime("%H:%M:%S") for t in x_forward],
+            "Predicted Power (kW)": [round(float(p), 3) for p in forward_preds],
         })
         st.dataframe(df_pred, use_container_width=True)
 

@@ -34,18 +34,18 @@ def main():
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8), sharex=True)
 
     # Plot 1: Daya Reaktor
-    ax1.plot(df["Waktu (detik)"], df["Daya (kW)"], color='firebrick', linewidth=2, label="Prediksi Daya")
-    ax1.axhline(100, color='red', linestyle='--', alpha=0.5, label="Batas Maks (100 kW)")
-    ax1.set_title("Dinamika Daya Reaktor", fontsize=14, fontweight='bold')
-    ax1.set_ylabel("Daya (kW)", fontsize=12)
+    ax1.plot(df["Waktu (detik)"], df["Daya (kW)"], color='firebrick', linewidth=2, label="Power Prediction")
+    ax1.axhline(100, color='red', linestyle='--', alpha=0.5, label="Max Limit (100 kW)")
+    ax1.set_title("Reactor Power Dynamics", fontsize=14, fontweight='bold')
+    ax1.set_ylabel("Power (kW)", fontsize=12)
     ax1.legend()
 
     # Plot 2: Posisi Batang Kendali
-    ax2.plot(df["Waktu (detik)"], df["Rod_Kompensasi (%)"], color='steelblue', linewidth=2, label="Rod Kompensasi")
-    ax2.plot(df["Waktu (detik)"], df["Rod_Pengatur (%)"], color='darkorange', linewidth=2, label="Rod Pengatur")
-    ax2.set_title("Posisi Batang Kendali", fontsize=14, fontweight='bold')
-    ax2.set_xlabel("Waktu (detik)", fontsize=12)
-    ax2.set_ylabel("Posisi (%)", fontsize=12)
+    ax2.plot(df["Waktu (detik)"], df["Rod_Kompensasi (%)"], color='steelblue', linewidth=2, label="Compensation Rod")
+    ax2.plot(df["Waktu (detik)"], df["Rod_Pengatur (%)"], color='darkorange', linewidth=2, label="Regulating Rod")
+    ax2.set_title("Control Rod Position", fontsize=14, fontweight='bold')
+    ax2.set_xlabel("Time (seconds)", fontsize=12)
+    ax2.set_ylabel("Position (%)", fontsize=12)
     ax2.set_ylim(-5, 105)
     ax2.legend()
 

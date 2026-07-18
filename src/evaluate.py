@@ -136,11 +136,11 @@ def plot_predictions(
     mae = float(mean_absolute_error(y_true_kw, y_pred_kw))
 
     plt.figure(figsize=(12, 5))
-    plt.plot(y_true_kw, label="Aktual", color="royalblue", linewidth=1.2)
-    plt.plot(y_pred_kw, label="Prediksi", color="orangered", linewidth=1.2, alpha=0.9)
-    plt.title(title)
+    plt.plot(y_true_kw, label="Actual", color="royalblue", linewidth=1.2)
+    plt.plot(y_pred_kw, label="Prediction", color="orangered", linewidth=1.2, alpha=0.9)
+    plt.title(title.replace("Prediksi vs Aktual — Daya Reaktor Kartini", "Prediction vs Actual — Kartini Reactor Power"))
     plt.xlabel("Timestep")
-    plt.ylabel("Daya (kW)")
+    plt.ylabel("Power (kW)")
     plt.grid(True, alpha=0.3)
     plt.legend()
     plt.text(
@@ -181,9 +181,9 @@ def plot_scatter(
     plt.figure(figsize=(6, 6))
     plt.scatter(y_true_kw, y_pred_kw, s=8, alpha=0.35, color="teal")
     plt.plot([min_val, max_val], [min_val, max_val], linestyle="--", color="black", linewidth=1.2)
-    plt.xlabel("Aktual (kW)")
-    plt.ylabel("Daya (kW)")
-    plt.title(f"Scatter Aktual vs Prediksi (R²={r2:.4f})")
+    plt.xlabel("Actual (kW)")
+    plt.ylabel("Prediction (kW)")
+    plt.title(f"Actual vs Prediction Scatter (R²={r2:.4f})")
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
     plt.savefig(output_file, dpi=150)
@@ -213,13 +213,13 @@ def plot_residuals(
     timesteps = np.arange(len(residuals))
 
     plt.figure(figsize=(12, 5))
-    plt.plot(timesteps, residuals, color="purple", linewidth=1.0, label="Residual (aktual - prediksi)")
+    plt.plot(timesteps, residuals, color="purple", linewidth=1.0, label="Residual (Actual - Prediction)")
     plt.axhline(0.0, color="black", linestyle="--", linewidth=1.0)
     plt.fill_between(timesteps, residuals, 0.0, where=(residuals >= 0).tolist(), color="green", alpha=0.2)
     plt.fill_between(timesteps, residuals, 0.0, where=(residuals < 0).tolist(), color="red", alpha=0.2)
     plt.xlabel("Timestep")
-    plt.ylabel("Daya (kW)")
-    plt.title("Residual Daya Reaktor (kW) Sepanjang Waktu")
+    plt.ylabel("Residuals (kW)")
+    plt.title("Reactor Power Residuals Over Time")
     plt.grid(True, alpha=0.3)
     plt.legend()
     plt.tight_layout()
@@ -376,16 +376,16 @@ def evaluate_single_session(
     time_min = np.arange(len(true_power_kw)) * 2 / 60
 
     plt.figure(figsize=(14, 4))
-    plt.plot(time_min, true_power_kw, color="steelblue", linewidth=1.5, label="Aktual", zorder=2)
+    plt.plot(time_min, true_power_kw, color="steelblue", linewidth=1.5, label="Actual", zorder=2)
     plt.plot(time_min, pred_power_kw, color="tomato", linewidth=1.2, linestyle="--",
-             label="Prediksi (1-step)", alpha=0.85, zorder=3)
+             label="Prediction (1-step)", alpha=0.85, zorder=3)
     plt.title(
-        f"Prediksi vs Aktual — Sesi: {session_id}\n"
+        f"Prediction vs Actual — Session: {session_id}\n"
         f"RMSE={metrics['rmse']:.4f} kW | MAE={metrics['mae']:.4f} kW | R²={metrics['r2']:.6f}",
         fontsize=12,
     )
-    plt.xlabel("Waktu (menit)")
-    plt.ylabel("Daya (kW)")
+    plt.xlabel("Time (minutes)")
+    plt.ylabel("Power (kW)")
     plt.legend()
     plt.grid(True, alpha=0.3)
     plt.tight_layout()

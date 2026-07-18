@@ -263,7 +263,7 @@ def plot_training_history(
     plt.figure(figsize=(10, 5))
     plt.plot(train_loss, label="Train Loss", linewidth=1.5)
     plt.plot(val_loss, label="Validation Loss", linewidth=1.5)
-    plt.title("Loss Training vs Validation")
+    plt.title("Training vs Validation Loss")
     plt.xlabel("Epoch")
     plt.ylabel("Loss")
     plt.grid(True, alpha=0.3)
