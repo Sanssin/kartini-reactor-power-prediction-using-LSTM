@@ -25,21 +25,24 @@ digunakan untuk analisis tren dan early warning terhadap anomali operasi.
 
 ```
 reaktor-kartini-lstm/
+├── app.py              # Streamlit simulator untuk prediksi interaktif
+├── run_simulasi.py     # Entrypoint launcher PyInstaller (.exe)
 ├── data/
 │   ├── raw/            # Data historis mentah — JANGAN dimodifikasi
 │   ├── processed/      # Hasil preprocessing (cleaned, normalized)
 │   └── splits/         # Array numpy hasil split train/val/test
-├── notebooks/          # Jupyter Notebook untuk eksplorasi & eksperimen
-├── src/
+├── docs/               # Dokumentasi teknis
+├── models/             # File model tersimpan (.keras / .pkl)
+├── notebooks/          # Khusus Jupyter Notebook (.ipynb) eksplorasi
+├── scripts/            # Script bantu, diagnostik, ETL & visualisasi paper
+├── src/                # Modul inti ML (preprocessing, model, train, evaluate, predict)
 │   ├── preprocessing.py
 │   ├── model.py
 │   ├── train.py
 │   ├── evaluate.py
 │   ├── predict.py
 │   └── runtime_env.py    # Konfigurasi runtime environment
-├── models/             # File model tersimpan (.keras / SavedModel)
-├── app.py              # Streamlit simulator untuk prediksi interaktif
-├── results/            # Plot, metrik evaluasi, laporan output
+├── results/            # Plot, paper figures, metrik evaluasi, laporan
 ├── requirements.txt
 ├── CLAUDE.md           # ← kamu sedang baca ini
 ├── AGENTS.md

@@ -1,7 +1,7 @@
 {
   "metadata": {
-    "tanggal_eksplorasi": "2026-07-06 15:01:50",
-    "file_sumber": "<PROJECT_ROOT>/data/processed/merged_kartini.csv",
+    "tanggal_eksplorasi": "2026-07-20 20:55:58",
+    "file_sumber": "<PROJECT_ROOT>\\data\\processed\\merged_kartini.csv",
     "total_baris": 836270,
     "total_kolom": 7,
     "total_sesi": 339,
@@ -205,11 +205,11 @@
     "n_sesi_layak": 315,
     "n_sesi_gugur": 24,
     "pct_sesi_layak": 92.92,
-    "path_eligible_sessions": "<PROJECT_ROOT>/results/eda_eligible_sessions.csv"
+    "path_eligible_sessions": "<PROJECT_ROOT>\\results\\eda\\eda_eligible_sessions.csv"
   },
   "fase_b_hyperparameter": {
-    "SEQUENCE_LENGTH": 10,
-    "MIN_SESSION_ROWS": 13,
+    "SEQUENCE_LENGTH": 61,
+    "MIN_SESSION_ROWS": 64,
     "RESAMPLE_FREQ": "2s",
     "GAP_THRESHOLD_menit": 30,
     "ZERO_POWER_CONTEXT": 10,
@@ -217,10 +217,10 @@
   },
   "fase_b_filter_sesi": {
     "total_subsesi": 383,
-    "n_subsesi_layak": 380,
-    "n_subsesi_gugur": 3,
-    "pct_layak": 99.22,
-    "min_rows_resampled": 13,
+    "n_subsesi_layak": 366,
+    "n_subsesi_gugur": 17,
+    "pct_layak": 95.56,
+    "min_rows_resampled": 64,
     "basis_filter": "n_rows_resampled (bukan n_rows_active mentah)"
   }
 }

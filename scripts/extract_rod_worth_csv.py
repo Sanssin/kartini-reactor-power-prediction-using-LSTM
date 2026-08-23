@@ -1,6 +1,9 @@
 import pandas as pd
 import os
 import argparse
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name in ["scripts", "src", "notebooks"] else Path(__file__).resolve().parent
 
 def extract_latest_rod_worth(input_excel_path, output_csv_path):
     print(f"Membaca data dari: {input_excel_path}...")
@@ -58,12 +61,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Ekstrak data kalibrasi terbaru ke CSV")
     parser.add_argument(
         "--input", 
-        default="data/raw/3batangkendali20212026fix5.xlsx", 
+        default=str(PROJECT_ROOT / "data" / "raw" / "3batangkendali20212026fix5.xlsx"), 
         help="Path file excel raw data"
     )
     parser.add_argument(
         "--output", 
-        default="data/processed/latest_rod_worth.csv", 
+        default=str(PROJECT_ROOT / "data" / "processed" / "latest_rod_worth.csv"), 
         help="Path output file CSV"
     )
     

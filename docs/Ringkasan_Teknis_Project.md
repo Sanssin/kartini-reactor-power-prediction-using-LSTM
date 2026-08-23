@@ -74,7 +74,8 @@ Transformasi ini merepresentasikan sifat non-linier penyisipan reaktivitas denga
 #### Variabel Target
 $$\Delta\log(P) = \log(1 + P_{t+1}) - \log(1 + P_t)$$
 
-Model memprediksi **perubahan logaritmik daya** (bukan daya absolut), lalu direkonstruksi kembali ke satuan kW menggunakan *cumulative sum* dan *inverse log transform*.
+Model memprediksi **perubahan logaritmik daya** (bukan daya absolut), lalu direkonstruksi kembali ke satuan kW. Untuk menghindari akumulasi drift berlebihan pada simulasi autoregresif, nilai prediksi dibatasi maksimal 15% per langkah (clamp log=0.15):
+$$P_{t+1} = \exp\Big(\log(1 + P_t) + \text{clip}\big(\Delta\log(P), -0.15, 0.15\big)\Big) - 1$$
 
 ### 2.5. Pembagian Data (Data Splitting)
 
@@ -104,10 +105,10 @@ Data *steady-state* (di mana batang kendali tidak bergerak) mendominasi >55% dat
 ### 3.1. Diagram Arsitektur
 
 ```
-Input (90, 7) → LSTM(128, return_sequences=True)
+Input (90, 7) → LSTM(64, return_sequences=True)
              → LayerNormalization
              → Dropout(0.1)
-             → LSTM(64, return_sequences=False)
+             → LSTM(32, return_sequences=False)
              → LayerNormalization
              → Dropout(0.1)
              → Dense(1) → Output (Δlog Power)
@@ -117,14 +118,14 @@ Input (90, 7) → LSTM(128, return_sequences=True)
 
 | Lapisan | Tipe | Output Shape | Parameter |
 | :--- | :--- | :---: | ---: |
-| Layer 1 | LSTM | (None, 90, 128) | 69.632 |
-| Layer 2 | LayerNormalization | (None, 90, 128) | 256 |
-| Layer 3 | Dropout (0.1) | (None, 90, 128) | 0 |
-| Layer 4 | LSTM | (None, 64) | 49.408 |
-| Layer 5 | LayerNormalization | (None, 64) | 128 |
-| Layer 6 | Dropout (0.1) | (None, 64) | 0 |
-| Layer 7 | Dense (power_output) | (None, 1) | 65 |
-| | **Total Trainable** | | **119.489** |
+| Layer 1 | LSTM | (None, 90, 64) | 18.432 |
+| Layer 2 | LayerNormalization | (None, 90, 64) | 128 |
+| Layer 3 | Dropout (0.1) | (None, 90, 64) | 0 |
+| Layer 4 | LSTM | (None, 32) | 12.416 |
+| Layer 5 | LayerNormalization | (None, 32) | 64 |
+| Layer 6 | Dropout (0.1) | (None, 32) | 0 |
+| Layer 7 | Dense (power_output) | (None, 1) | 33 |
+| | **Total Trainable** | | **31.073** |
 
 ### 3.3. Keputusan Desain Arsitektur
 
@@ -133,7 +134,7 @@ Input (90, 7) → LSTM(128, return_sequences=True)
 | Normalisasi | **LayerNormalization** (bukan BatchNorm) | Lebih stabil untuk RNN/LSTM; normalisasi per timestep, tidak bergantung pada ukuran batch |
 | Regularisasi | L2 Kernel Regularizer ($\lambda = 10^{-4}$) pada setiap layer LSTM | Mencegah overfitting dengan menghukum bobot yang terlalu besar |
 | Dropout | Rate = 0.1 (10%) | Mencegah overfitting tanpa mengurangi kapasitas model secara berlebihan |
-| Stacked LSTM | 2 layer (128 → 64 unit) | Pola *funnel* (menyempit) untuk mengekstraksi fitur secara hierarkis |
+| Stacked LSTM | 2 layer (64 → 32 unit) | Pola *funnel* (menyempit) untuk mengekstraksi fitur secara hierarkis |
 | Aktivasi Output | Linear (default Dense) | Regresi kontinu, bukan klasifikasi |
 
 ---
@@ -146,11 +147,16 @@ Input (90, 7) → LSTM(128, return_sequences=True)
 | :--- | :--- |
 | **Optimizer** | Adam |
 | **Learning Rate** (awal) | $1 \times 10^{-3}$ (0.001) |
-| **Loss Function** | Mean Squared Error (MSE) |
+| **Loss Function** | Huber Loss (δ=1.0) |
 | **Metrik Monitoring** | Mean Absolute Error (MAE) |
 | **Batch Size** | 64 |
 | **Epochs** (maksimum) | 20 |
 | **Mixed Precision** | Aktif (`mixed_float16`) |
+
+#### Formulasi Huber Loss
+Model dilatih menggunakan **Huber Loss** untuk memberikan ketahanan (*robustness*) terhadap lonjakan transien ekstrem yang tidak biasa:
+$$ L_\delta(y, \hat{y}) = \begin{cases} \frac{1}{2}(y - \hat{y})^2 & \text{untuk } |y - \hat{y}| \le \delta \\ \delta |y - \hat{y}| - \frac{1}{2}\delta^2 & \text{untuk } |y - \hat{y}| > \delta \end{cases} $$
+*(dengan $\delta = 1.0$)*
 
 ### 4.2. Callback Training
 

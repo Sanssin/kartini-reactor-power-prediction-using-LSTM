@@ -1,14 +1,14 @@
 ============================================================
   RINGKASAN EKSPLORASI DATA — REAKTOR KARTINI
   Notebook: 01_explorasi_data.ipynb
-  Dibuat   : 2026-07-06 15:01:50
+  Dibuat   : 2026-07-20 20:55:58
 ============================================================
 
 ────────────────────────────────────────────────────────────
   1. METADATA DATASET
 ────────────────────────────────────────────────────────────
 
-  File sumber    : <PROJECT_ROOT>/data/processed/merged_kartini.csv
+  File sumber    : <PROJECT_ROOT>\data\processed\merged_kartini.csv
   Total baris    : 836,270
   Total sesi     : 339
   Rentang waktu  : 2022-01-03 13:27:03.859000 → 2026-07-02 14:41:11.248000

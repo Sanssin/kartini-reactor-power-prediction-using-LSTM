@@ -282,27 +282,35 @@ with st.sidebar:
 
     st.divider()
 
-    st.header("⚙️ Pengaturan Prediksi")
+    st.header("⚙️ Pengaturan Inisialisasi Daya")
     n_forward_steps = st.slider("Langkah Prediksi ke Depan", 5, 30, 10)
 
     _, _seed_power = load_power_seed()
-    use_seed = st.toggle(
-        "Gunakan Power Seed (Rekomendasi)",
-        value=True,
-        help="Menggunakan 90-step histori operasi nyata sebagai konteks awal model. "
-             "Menonaktifkan ini akan membuat prediksi kurang akurat karena buffer dimulai dari distribusi yang tidak dikenal model."
+    
+    init_mode = st.radio(
+        "Kondisi Awal Reaktor",
+        options=["🟢 Startup Rendah (5 kW)", "🔵 Daya Nominal Riil (~100 kW)", "⚙️ Kustom Manual"],
+        index=1,
+        help="Pilih kondisi awal saat simulasi dimulai atau di-reset."
     )
-    if use_seed:
-        st.caption(f"🌱 Seed aktif — daya awal dari data nyata: **{_seed_power:.1f} kW**")
-        initial_power = _seed_power
+    
+    if init_mode == "🟢 Startup Rendah (5 kW)":
+        use_seed = False
+        initial_power = 5.0
+        st.caption("🌱 Mode Startup: Daya awal 5.0 kW (reaktor siap dinaikkan ke 50 kW & 100 kW).")
+    elif init_mode == "🔵 Daya Nominal Riil (~100 kW)":
+        use_seed = True
+        initial_power = _seed_power if _seed_power is not None else 100.0
+        st.caption(f"🌱 Mode Nominal: Daya awal dari data telemetry riil (**{initial_power:.1f} kW**).")
     else:
+        use_seed = False
         initial_power = st.number_input(
             "Daya Awal Manual (kW)",
             min_value=1.0,
             max_value=110.0,
-            value=float(max(1.0, _seed_power)),
+            value=10.0,
             step=1.0,
-            help="Daya awal manual. Nilai antara 40–100 kW direkomendasikan agar berada dalam distribusi training."
+            help="Daya awal manual kustom."
         )
 
 
@@ -504,8 +512,8 @@ with col_side:
             'bordercolor': "gray",
             'steps': [
                 {'range': [0, 95], 'color': "#004D40"},
-                {'range': [95, 105], 'color': "#F57F17"},
-                {'range': [105, 150], 'color': "#B71C1C"}],
+                {'range': [95, 110], 'color': "#F57F17"},
+                {'range': [110, 150], 'color': "#B71C1C"}],
             'threshold': {'line': {'color': "red", 'width': 4}, 'thickness': 0.75, 'value': 100}
         }
     ))

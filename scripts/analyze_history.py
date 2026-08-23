@@ -7,11 +7,12 @@ import glob
 import os
 
 # Setup Path
-LOG_DIR = "results/simulasi_logs"
-OUTPUT_PATH = "results/training/analisis_histori_simulasi.png"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name in ["scripts", "src", "notebooks"] else Path(__file__).resolve().parent
+LOG_DIR = PROJECT_ROOT / "results" / "simulasi_logs"
+OUTPUT_PATH = PROJECT_ROOT / "results" / "training" / "analisis_histori_simulasi.png"
 
 def get_latest_csv():
-    files = list(Path(LOG_DIR).glob("*.csv"))
+    files = list(LOG_DIR.glob("*.csv"))
     return max(files, key=os.path.getctime) if files else None
 
 def main():

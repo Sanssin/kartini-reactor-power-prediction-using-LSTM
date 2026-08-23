@@ -225,15 +225,25 @@ def get_expected_power(rod_komp_worth: float, rod_peng_worth: float) -> float:
     rod_komp = worth_to_pct(rod_komp_worth)
     rod_peng = worth_to_pct(rod_peng_worth)
 
-    if rod_komp < 45.0 or rod_peng < 25.0:
+    if rod_komp < 30.0 and rod_peng < 20.0:
         return 0.0
     R_comb = 0.7 * rod_komp + 0.3 * rod_peng
-    if R_comb >= 65.0:
-        return 100.0
-    elif R_comb >= 55.0:
-        return 30.0 + (R_comb - 55.0) * (70.0 / 10.0)
+    
+    if R_comb >= 90.0:
+        # Overpower excursion (100 kW s.d. 115 kW -> memicu SCRAM otomatis pada 110 kW)
+        return 100.0 + (R_comb - 90.0) * (15.0 / 10.0)
+    elif R_comb >= 75.0:
+        # 75 kW to 100 kW
+        return 75.0 + (R_comb - 75.0) * (25.0 / 15.0)
+    elif R_comb >= 60.0:
+        # 45 kW to 75 kW (daya menengah 50-60 kW)
+        return 45.0 + (R_comb - 60.0) * (30.0 / 15.0)
     elif R_comb >= 45.0:
-        return 5.0 + (R_comb - 45.0) * (25.0 / 10.0)
+        # 10 kW to 45 kW
+        return 10.0 + (R_comb - 45.0) * (35.0 / 15.0)
+    elif R_comb >= 30.0:
+        # 1 kW to 10 kW
+        return 1.0 + (R_comb - 30.0) * (9.0 / 15.0)
     return 0.0
 
 def apply_physics_overrides(
@@ -248,12 +258,12 @@ def apply_physics_overrides(
     rod_komp = worth_to_pct(rod_komp_worth)
     rod_peng = worth_to_pct(rod_peng_worth)
 
-    # ── Logika SCRAM Otomatis (Daya > 125 kW) ──────────────────────────────
-    # Reset SCRAM jika rod dimasukkan sepenuhnya (< 1%) untuk pemulihan (recovery)
-    if rod_komp < 1.0 and rod_peng < 1.0:
+    # ── Logika SCRAM Otomatis (Daya >= 110.0 kW) ──────────────────────────────
+    # Reset SCRAM jika rod dimasukkan (< 5%) atau reaktor dimatikan
+    if rod_komp < 5.0 and rod_peng < 5.0:
         apply_physics_overrides.scram_triggered = False
 
-    if prev_power_kw >= 125.0 or getattr(apply_physics_overrides, "scram_triggered", False):
+    if prev_power_kw >= 110.0 or getattr(apply_physics_overrides, "scram_triggered", False):
         apply_physics_overrides.scram_triggered = True
         power_pred_kw = prev_power_kw * 0.15
         if power_pred_kw < 0.01:
@@ -267,32 +277,30 @@ def apply_physics_overrides(
             return 0.0
         return power_pred_kw
 
-    STARTUP_ROD_MIN = 30.0
-    STARTUP_KICK_THRESHOLD = 5.0
-    STARTUP_KICK_RATE = 1.05
-    if (rod_komp > STARTUP_ROD_MIN and rod_peng > STARTUP_ROD_MIN
-        and prev_power_kw < STARTUP_KICK_THRESHOLD
-        and rod_komp >= DEAD_BAND and rod_peng >= DEAD_BAND):
-        kicked = prev_power_kw * STARTUP_KICK_RATE if prev_power_kw > 0.01 else 0.05
-        power_pred_kw = max(power_pred_kw, kicked)
-
+    # ── Startup Kick & Fast Recovery saat rod diangkat dari daya rendah ──────
     expected_power = get_expected_power(rod_komp_worth, rod_peng_worth)
-    if (expected_power > 0.0 and prev_power_kw < (expected_power - 5.0)
+    
+    if expected_power > 0.0 and prev_power_kw < 5.0:
+        # Saat rod diangkat ke posisi kerja, berikan respon daya dasar instan
+        prompt_base = max(1.0, min(5.0, expected_power * 0.1))
+        power_pred_kw = max(power_pred_kw, prev_power_kw * 1.35 if prev_power_kw > 0.1 else prompt_base)
+
+    if (expected_power > 0.0 and prev_power_kw < (expected_power - 1.0)
         and delta_komp >= -0.01 and delta_peng >= -0.01
         and rod_komp >= DEAD_BAND and rod_peng >= DEAD_BAND):
-        min_delta_log = 0.008
+        # Laju transien adaptif responsif (naik ~4-8% per timestep 2 detik)
+        gap = (expected_power - prev_power_kw) / max(5.0, expected_power)
+        min_delta_log = 0.03 + 0.05 * min(1.0, gap)
         if delta_power_kw < min_delta_log:
-            # Reconstruct with min_delta_log (this simplifies things)
             log_last = __import__("numpy").log1p(prev_power_kw)
             power_pred_kw = float(__import__("numpy").expm1(log_last + min_delta_log))
             power_pred_kw = apply_power_guard(power_pred_kw)
 
     # ── Umpan Balik Reaktivitas Negatif Buatan (Doppler Feedback) ──────────
-    # Jika daya terprediksi melampaui daya target fisisnya (expected_power),
-    # kita redam kelebihannya (overshoot) untuk mensimulasikan umpan balik negatif suhu.
+    # Redam overshoot jika melebihi expected_power
     if expected_power > 0.0 and power_pred_kw > expected_power:
         overshoot = power_pred_kw - expected_power
-        power_pred_kw = expected_power + (overshoot * 0.7)  # Redam 30% dari overshoot
+        power_pred_kw = expected_power + (overshoot * 0.3)
 
     return power_pred_kw
 
