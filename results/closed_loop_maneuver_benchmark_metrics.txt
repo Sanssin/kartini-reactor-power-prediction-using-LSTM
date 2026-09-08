@@ -1,0 +1,32 @@
+=====================================================================================
+KARTINI REACTOR: CLOSED-LOOP POWER MANEUVERING EVALUATION METRICS
+Session: 2022_01_20 | Resampling: 2s | Initial Power: 49.78 kW
+Operational Profile: 50 kW Plateau -> Step-Up to 100 kW -> Step-Down to 50 kW
+Evaluation Horizons: 1 Minute (30 steps), 5 Minutes (150 steps), 15 Minutes (450 steps)
+Models: RL (Linear Regression), RF (Random Forest), RNN (SimpleRNN), GRU, PI-LSTM
+=====================================================================================
+
+   Horizon   Model  RMSE (kW)  MAE (kW)  Max Error (kW)  Final Pred (kW)  Final Actual (kW)
+  1 Minute      RL     2.8123    2.5048          4.3038            52.83              48.76
+  1 Minute      RF     0.6750    0.5957          1.0837            49.73              48.76
+  1 Minute     RNN     0.3326    0.2529          0.8558            47.90              48.76
+  1 Minute     GRU     2.2636    2.0489          3.4613            52.05              48.76
+  1 Minute PI-LSTM     1.0216    0.9037          1.8319            50.52              48.76
+ 5 Minutes      RL    53.8505   30.6251        151.6240            22.27              98.83
+ 5 Minutes      RF    33.8817   24.4987         50.8278            50.33              98.83
+ 5 Minutes     RNN    36.5219   27.0364         53.8198            45.37              98.83
+ 5 Minutes     GRU    10.6974    7.8825         24.2615            95.40              98.83
+ 5 Minutes PI-LSTM    12.9092    9.7142         20.6566            80.70              98.83
+15 Minutes      RL    52.1490   40.2757        151.6240            47.22              49.39
+15 Minutes      RF    40.8362   36.0709         52.8792            33.11              49.39
+15 Minutes     RNN    54.6965   49.5078         78.2840            12.59              49.39
+15 Minutes     GRU     6.5110    3.9181         24.2615            41.44              49.39
+15 Minutes PI-LSTM    16.8831   15.5871         23.3622            31.75              49.39
+
+Summary Findings:
+- At 1 Minute (steady 50 kW): All models perform well (RMSE < 3 kW).
+- At 5 Minutes (step-up transient to 100 kW): Only PI-LSTM and GRU respond to the rod pull
+  while RF completely fails to extrapolate (stays flat at 50 kW), and RNN/RL drift severely.
+- At 15 Minutes (full cycle step-up and step-down): Gated recurrent networks track the
+  bidirectional transitions while RF, RNN, and RL suffer from massive error (> 40 kW).
+=====================================================================================

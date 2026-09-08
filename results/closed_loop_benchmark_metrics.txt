@@ -1,0 +1,30 @@
+=====================================================================================
+KARTINI REACTOR: CLOSED-LOOP AUTOREGRESSIVE DRIFT EVALUATION METRICS
+Session: 2022_04_11 | Resampling: 2s | Initial Power: 10.58 kW
+Evaluation Horizons: 1 Minute (30 steps), 5 Minutes (150 steps), 15 Minutes (450 steps)
+Models: RL (Linear Regression), RF (Random Forest), RNN (SimpleRNN), GRU, PI-LSTM
+=====================================================================================
+
+   Horizon   Model  RMSE (kW)  MAE (kW)  Max Error (kW)  Final Pred (kW)  Final Actual (kW)
+  1 Minute      RL    61.0655   52.4632         87.4123            15.01              98.02
+  1 Minute      RF    11.1147    9.3566         18.2672            97.17              98.02
+  1 Minute     RNN    47.1313   40.3464         67.3964            35.22              98.02
+  1 Minute     GRU     5.8691    4.9095         11.2518           106.17              98.02
+  1 Minute PI-LSTM     1.7691    1.3868          4.0557            99.58              98.02
+ 5 Minutes      RL    69.8139   67.5227         87.4123            45.29              99.29
+ 5 Minutes      RF     5.1388    2.9118         18.2672            97.65              99.29
+ 5 Minutes     RNN    65.3191   63.2852         75.1840            24.37              99.29
+ 5 Minutes     GRU     3.4395    2.4081         11.2518            99.43              99.29
+ 5 Minutes PI-LSTM     1.0933    0.8014          4.0557            99.05              99.29
+15 Minutes      RL    66.4626   61.5298        151.6240            52.45             100.22
+15 Minutes      RF     3.9626    3.0125         18.2672            94.89             100.22
+15 Minutes     RNN    72.8560   71.9895         78.0042            22.80             100.22
+15 Minutes     GRU     2.1077    1.2717         11.2518            98.82             100.22
+15 Minutes PI-LSTM     1.1064    0.8653          4.0557           100.51             100.22
+
+Summary Findings:
+- RL and RNN suffer from massive cumulative drift (error compounding > 60 kW).
+- RF exhibits piecewise-constant dynamics and higher transient error during ramp-up.
+- GRU shows initial transient overshoot (~106 kW).
+- PI-LSTM maintains superior stability and tracking fidelity across all horizons (RMSE ~1.1-1.7 kW).
+=====================================================================================
