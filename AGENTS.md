@@ -27,11 +27,11 @@
 - Membaca semua file di seluruh direktori project
 - Membuat file baru di `src/`, `notebooks/`, `results/`
 - Memodifikasi file di `src/`, `notebooks/`, `requirements.txt`, `README.md`
-- Menjalankan script Python untuk testing dan validasi
+- Menjalankan script Python untuk testing dan validasi (WAJIB selalu menggunakan virtual environment di `.\venv\Scripts\python.exe`)
 - Menginstal library dari `requirements.txt` atau yang sesuai tech stack
 - Membuat visualisasi dan menyimpannya ke `results/`
 - Menyimpan model ke `models/` dengan nama yang informatif dan berversi
-- Menjalankan aplikasi Streamlit (`app.py`) untuk uji simulator
+- Menjalankan aplikasi Streamlit (`app.py`) untuk uji simulator via `.\venv\Scripts\streamlit.exe` atau python venv
 
 ### ❌ Dilarang (Tanpa Konfirmasi Eksplisit Developer)
 
