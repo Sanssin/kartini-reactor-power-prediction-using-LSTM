@@ -1,0 +1,19 @@
+Required Notice: Copyright (c) 2026 Ihsan (https://github.com/Sanssin/kartini-reactor-power-prediction-using-LSTM)
+SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+
+Scope & Exclusions:
+1. Code, Trained Models, and Documentation:
+   Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+   Free to use, modify, and redistribute for noncommercial purposes (personal study,
+   academic research, educational and government/public research institutions).
+   Commercial use or resale is prohibited without prior written permission.
+
+2. Operational Reactor Data (Excluded):
+   Historical operational data of the Kartini TRIGA Mark II Reactor (BRIN Yogyakarta)
+   is NOT distributed in this repository and is NOT covered by LICENSE.
+   Researchers who require the dataset may request access from the repository owner
+   (see data/raw/README.md).
+
+3. Safety Disclaimer:
+   The machine learning models and simulator in this repository are academic research
+   prototypes and must NOT be used for safety-critical reactor control or operation.

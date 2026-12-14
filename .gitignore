@@ -30,16 +30,13 @@ Desktop.ini
 *.crt
 *.cer
 
-# Raw reactor data (keep helper scripts/docs only)
-#data/raw/**
-!data/raw/**/
-!data/raw/**/*.py
-!data/raw/**/.gitkeep
-!data/raw/**/README*
-
-# Parsed/processed datasets and split arrays
-#!data/processed/.gitkeep
+# Data operasi reaktor (RESTRICTED - tidak dipublikasikan, tersedia atas permintaan)
+data/raw/**
+!data/raw/README.md
+data/processed/merged_kartini.csv
+data/splits/*
 !data/splits/.gitkeep
+sesi_scram_reaktor_kartini.xlsx
 
 # Large data artifacts
 #data/**/*.csv
@@ -68,7 +65,7 @@ results/**/*.svg
 results/**/*.pdf
 
 # Local simulation logs
-results/simulasi_logs/histori_*.csv
+results/simulasi_logs/
 
 # PyInstaller / Executables
 build/

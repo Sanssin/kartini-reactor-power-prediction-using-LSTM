@@ -400,10 +400,9 @@ def run_maneuver_benchmark():
                    facecolor="white", edgecolor="#d0d0d0")
 
         out_paper = PAPER_FIG_DIR / filename
-        out_res = RESULTS_DIR / filename
 
         import time
-        for target_p in [out_paper, out_res]:
+        for target_p in [out_paper]:
             for attempt in range(5):
                 try:
                     if target_p.exists():

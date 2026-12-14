@@ -206,50 +206,67 @@ Untuk meningkatkan sensitivitas model terhadap transien aktif, digunakan pembobo
 
 ---
 
-## 5. Hasil Evaluasi Model LSTM
+## 5. Hasil Evaluasi Model
 
-### 5.1. Performa pada Skala Δlog(Power) (Target Prediksi Langsung)
+> Seluruh angka bersumber dari `results/`. Versi sebelumnya dokumen ini memuat tabel perbandingan (GRU R² 0.608, dsb.) yang tidak dapat ditelusuri ke berkas hasil dan telah diganti.
 
-| Model | LSTM Baseline (Lama) | LSTM Balanced (Utama) | Peningkatan |
-| :--- | :---: | :---: | :--- |
-| **RMSE** | 0.02056 | **0.02037** | ↓ 0.9% (lebih baik) |
-| **MAE** | 0.00758 | **0.00638** | ↓ **15.8%** (signifikan) |
-| **R²** | 0.5290 | **0.5375** | ↑ 1.6% (lebih baik) |
+### 5.1. Evaluasi satu langkah (test set)
 
-### 5.2. Performa pada Skala Daya Absolut (kW)
+| Model | Skala | RMSE | MAE | R² |
+| :--- | :--- | ---: | ---: | ---: |
+| LSTM Balanced | kW | 0.7133 | 0.3604 | 0.99950 |
+| LSTM Balanced | Δlog(P) | 0.02037 | 0.00638 | 0.5375 |
+| PI-LSTM (empirical rod, 1000 epoch) | kW | 0.6129 | 0.2495 | 0.99972 |
+| PI-LSTM (empirical rod, 1000 epoch) | Δlog(P) | 0.02689 | 0.00495 | 0.4791 |
 
-| Model | LSTM Baseline (Lama) | LSTM Balanced (Utama) | Peningkatan |
-| :--- | :---: | :---: | :--- |
-| **RMSE** | 0.7722 kW | **0.7133 kW** | ↓ 7.6% (lebih baik) |
-| **MAE** | 0.4350 kW | **0.3604 kW** | ↓ **17.2%** (signifikan) |
-| **R²** | 0.99941 | **0.99950** | ↑ (mendekati sempurna) |
+R² pada skala kW mendekati 1 karena dominasi fitur `power_lag`; ukuran yang lebih bermakna untuk dinamika adalah R² Δlog dan evaluasi closed-loop (5.3).
+
+### 5.2. Perbandingan model (skala target ter-standardisasi)
+
+Sumber: `results/training/model_comparison_metrics_{20,100,1000}.csv`. Tabel di bawah untuk 1000 epoch:
+
+| Peringkat | Model | RMSE | MAE | R² |
+| :---: | :--- | ---: | ---: | ---: |
+| 1 | **PI-LSTM** | 0.7201 | 0.1325 | 0.4791 |
+| 2 | GRU | 0.7278 | 0.1400 | 0.4680 |
+| 3 | Random Forest | 0.7530 | 0.1547 | 0.4305 |
+| 4 | SimpleRNN | 0.7891 | 0.1938 | 0.3746 |
+| 5 | Linear Regression | 0.8375 | 0.2386 | 0.2955 |
+
+Pada 20 dan 100 epoch urutannya serupa (LSTM ≥ GRU > RF > SimpleRNN > LinReg). Selisih LSTM vs GRU kecil dan belum diuji signifikansinya.
+
+### 5.3. Simulasi closed-loop autoregresif
+
+RMSE (kW). Sumber: `results/closed_loop_benchmark_metrics.csv` dan `results/closed_loop_maneuver_benchmark_metrics.csv`.
+
+| Skenario | Horizon | LinReg | RF | SimpleRNN | GRU | PI-LSTM |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| Startup (2022_04_11) | 1 mnt | 61.1 | 11.1 | 47.1 | 5.9 | **1.8** |
+| | 5 mnt | 69.8 | 5.1 | 65.3 | 3.4 | **1.1** |
+| | 15 mnt | 66.5 | 4.0 | 72.9 | 2.1 | **1.1** |
+| Manuver 50→100→50 kW (2022_01_20) | 1 mnt | 2.8 | 0.7 | **0.3** | 2.3 | 1.0 |
+| | 5 mnt | 53.9 | 33.9 | 36.5 | **10.7** | 12.9 |
+| | 15 mnt | 52.1 | 40.8 | 54.7 | **6.5** | 16.9 |
+
+### 5.4. Latensi inferensi
+
+Semua model jauh di bawah interval sampling 2 s (median forward pass: LinReg 0.2 ms, GRU 15 ms, PI-LSTM 35 ms, LSTM Balanced 98 ms). Sumber: `results/inference_latency_benchmark.txt`.
 
 ---
 
-## 6. Perbandingan dengan Model Baseline
+## 6. Interpretasi dan Keterbatasan
 
-### 6.1. Tabel Metrik Perbandingan Seluruh Model (Pada Skala Δlog Power)
+### 6.1. Interpretasi
+1. PI-LSTM paling stabil pada skenario startup (tanpa drift kumulatif), sedangkan LinReg dan SimpleRNN mengalami drift > 60 kW.
+2. Pada skenario manuver step-up/step-down, **GRU lebih baik** pada horizon 5 dan 15 menit. Klaim keunggulan autoregresif LSTM hanya berlaku pada skenario startup.
+3. Model dasar (LSTM Balanced) dan PI-LSTM berbeda fitur/skema pelatihan; PI-LSTM dipakai pada benchmark closed-loop dan simulator.
 
-| Peringkat | Model | RMSE | MAE | R² |
-| :---: | :--- | :---: | :---: | :---: |
-| 1 | **GRU** | **0.4656** | **0.1206** | **0.6082** |
-| 2 | **LSTM Balanced (Model Utama)** | 0.5059 | 0.1583 | 0.5375 |
-| 3 | SimpleRNN | 0.5105 | 0.1452 | 0.5290 |
-| 4 | Random Forest | 0.5136 | 0.1264 | 0.5233 |
-| 5 | Linear Regression | 0.5147 | 0.1652 | 0.5212 |
-
-### 6.2. Analisis Perbandingan
-
-#### Mengapa GRU Memiliki Skor Lebih Tinggi pada Evaluasi Statis?
-Model GRU menunjukkan skor R² tertinggi pada evaluasi data uji statis karena:
-1. **Parameter lebih sedikit:** GRU memiliki 2 gerbang (reset & update) vs 3 gerbang LSTM (input, forget, output), sehingga lebih cepat konvergen pada 20 epoch.
-2. **Dominasi data diam pada data uji:** Data uji tidak di-balance (90%+ kondisi statis), sehingga model yang lebih konservatif cenderung mendapat skor lebih baik.
-
-#### Mengapa LSTM Tetap Menjadi Model Utama?
-Meskipun GRU unggul pada evaluasi statis, **LSTM dipilih sebagai model utama** karena:
-1. **Ketahanan autoregresif:** Dalam simulasi tertutup (*closed-loop*) di mana prediksi langkah $t$ diumpankan kembali ke langkah $t+1$, LSTM memiliki akumulasi error (*drift*) yang jauh lebih rendah.
-2. **Pemisahan memori:** LSTM memisahkan memori jangka panjang (*cell state* $C_t$) dari memori jangka pendek (*hidden state* $h_t$), memberikan stabilitas superior untuk simulasi reaktor jangka panjang.
-3. **Kestabilan pada transien OOD:** Ketika operator menarik rod ke posisi yang tidak ada di data latih (*Out-of-Distribution*), LSTM menunjukkan degradasi yang lebih gradual dibanding GRU.
+### 6.2. Keterbatasan
+- Closed-loop diuji pada satu sesi per skenario, tanpa rata-rata lintas sesi.
+- Satu kali pelatihan (seed 42), tanpa interval kepercayaan.
+- Simulator memakai koreksi tambahan di luar model (bias correction, equilibrium assist, clamp Δlog ±0.15).
+- "Physics-informed" terbatas pada fitur proksi reaktivitas dari kurva rod worth, bukan suku fisika pada loss.
+- Data berasal dari satu reaktor.
 
 ---
 
@@ -281,21 +298,23 @@ Meskipun GRU unggul pada evaluasi statis, **LSTM dipilih sebagai model utama** k
 kartini-reactor-power-prediction-using-LSTM/
 ├── app.py                          # Aplikasi simulator Streamlit
 ├── src/
+│   ├── evaluate.py                 # Evaluasi metrik
 │   ├── model.py                    # Definisi arsitektur LSTM
 │   ├── train.py                    # Pipeline pelatihan model
 │   ├── predict.py                  # Fungsi inferensi dan rekonstruksi daya
 │   ├── preprocessing.py            # Preprocessing data dan feature engineering
 │   └── runtime_env.py              # Konfigurasi runtime (path, GPU, mixed precision)
 ├── notebooks/
-│   ├── 01_eda_merged.ipynb         # Exploratory Data Analysis
+│   ├── 01_explorasi_data.ipynb     # Exploratory Data Analysis
 │   ├── 02_modeling_neutron.ipynb    # Training & evaluasi model utama
 │   └── 03_baseline_models.ipynb    # Perbandingan dengan model baseline
 ├── models/                         # Model terlatih (.keras, .pkl)
 ├── data/
-│   ├── raw/                        # Data mentah operasi reaktor
+│   ├── raw/                        # Data mentah (restricted, tidak dipublikasikan)
 │   ├── processed/                  # Data terproses dan scaler
 │   └── splits/                     # Matriks X_train, X_val, X_test, y_*
-├── results/                        # Metrik, grafik, dan log evaluasi
+├── results/                        # Metrik, grafik (paper_figures/ = figur paper), log evaluasi
+├── scripts/                        # ETL, benchmark, dan generator figur
 └── docs/                           # Dokumentasi teknis
 ```
 
@@ -303,12 +322,12 @@ kartini-reactor-power-prediction-using-LSTM/
 
 ## 9. Ringkasan Kontribusi Ilmiah
 
-1. **Teknik Re-balancing untuk Data Reaktor Nuklir:** Penerapan *downsampling* data *steady-state* terbukti menurunkan MAE sebesar **15.8%** pada prediksi delta daya, membuktikan bahwa pengurangan dominasi data stasioner membuat model lebih sensitif terhadap transien operasi.
+1. **Teknik Re-balancing untuk Data Reaktor Nuklir:** Penerapan *downsampling* data *steady-state* menurunkan MAE sebesar **15.8%** pada satu kali pelatihan pada prediksi delta daya, membuktikan bahwa pengurangan dominasi data stasioner membuat model lebih sensitif terhadap transien operasi.
 
-2. **Perbandingan Komprehensif 5 Algoritma:** Evaluasi sistematis antara Linear Regression, SimpleRNN, GRU, Random Forest, dan LSTM pada data operasi reaktor nuklir nyata — memberikan bukti empiris keunggulan arsitektur LSTM untuk simulasi autoregresif jangka panjang.
+2. **Perbandingan 5 Algoritma:** Evaluasi antara Linear Regression, SimpleRNN, GRU, Random Forest, dan LSTM pada data operasi reaktor nyata. LSTM unggul pada evaluasi satu langkah dan simulasi startup; GRU lebih baik pada simulasi manuver (lihat bagian 5 dan 6).
 
 3. **Simulator Interaktif Berbasis AI:** Implementasi aplikasi *real-time* yang memungkinkan operator menyimulasikan skenario operasi reaktor (*what-if analysis*) dengan umpan balik visual instan.
 
 ---
 
-*Dokumen ini disusun berdasarkan kode sumber, hasil pelatihan, dan metrik evaluasi yang tersimpan di dalam repositori project per tanggal 3 Juli 2026.*
+*Dokumen ini disusun berdasarkan kode sumber, hasil pelatihan, dan metrik evaluasi yang tersimpan di dalam repositori project per tanggal Desember 2026 (revisi untuk rilis publik).*

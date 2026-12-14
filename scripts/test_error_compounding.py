@@ -372,15 +372,12 @@ def run_error_compounding_experiment():
     ax2.set_ylim(0, 16.0)
     
     out_fig_paper = PAPER_FIG_DIR / "figure_error_compounding.png"
-    out_fig_results = RESULTS_DIR / "figure_error_compounding.png"
     
     fig.savefig(out_fig_paper, dpi=DPI_EXPORT, bbox_inches="tight")
-    fig.savefig(out_fig_results, dpi=DPI_EXPORT, bbox_inches="tight")
     plt.close(fig)
     
     logger.info("Gambar berhasil disimpan (300 DPI):")
     logger.info("  -> %s", out_fig_paper)
-    logger.info("  -> %s", out_fig_results)
     
     return {
         "rmse_onestep": rmse_onestep,

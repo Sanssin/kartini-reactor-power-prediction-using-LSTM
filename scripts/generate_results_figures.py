@@ -171,7 +171,6 @@ def generate_scatter_and_residuals():
     # Save Composite Figure
     out_composite = PAPER_FIG_DIR / "fig_scatter_residuals.png"
     plt.savefig(out_composite, dpi=DPI_EXPORT, bbox_inches="tight")
-    plt.savefig(TRAINING_FIG_DIR / f"{model_name}_scatter.png", dpi=DPI_EXPORT, bbox_inches="tight")
     plt.close()
 
     logger.info("Grafik Scatter & Residu berhasil disimpan: %s", out_composite)

@@ -21,7 +21,6 @@ BASE_DIR   = Path(__file__).resolve().parent.parent if Path(__file__).resolve().
 DATA_DIR   = BASE_DIR / "data" / "processed"
 SPLITS_DIR = BASE_DIR / "data" / "splits"
 OUT_DIR    = BASE_DIR / "results" / "paper_figures"
-TRAIN_OUT  = BASE_DIR / "results"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # ── Global Minimalist Style (Elsevier Standard) ────────────────────────────────
@@ -106,9 +105,7 @@ ax.legend(loc="upper left", framealpha=0.9, frameon=True)
 
 plt.tight_layout()
 out_fig2_paper = OUT_DIR / "fig_power_distribution.png"
-out_fig2_root  = TRAIN_OUT / "fig_power_distribution.png"
 fig.savefig(out_fig2_paper, dpi=DPI_SAVE, bbox_inches="tight")
-fig.savefig(out_fig2_root, dpi=DPI_SAVE, bbox_inches="tight")
 plt.close(fig)
 print(f"  Saved -> {out_fig2_paper}")
 
@@ -152,9 +149,7 @@ ax.set_title("Dataset Partition Breakdown via Session-Based GroupShuffleSplit\n(
 
 plt.tight_layout()
 out_fig4_paper = OUT_DIR / "fig_dataset_partition.png"
-out_fig4_root  = TRAIN_OUT / "fig_dataset_partition.png"
 fig.savefig(out_fig4_paper, dpi=DPI_SAVE, bbox_inches="tight")
-fig.savefig(out_fig4_root, dpi=DPI_SAVE, bbox_inches="tight")
 plt.close(fig)
 print(f"  Saved -> {out_fig4_paper}")
 

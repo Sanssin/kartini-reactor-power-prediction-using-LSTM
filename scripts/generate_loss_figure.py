@@ -113,10 +113,8 @@ def generate_huber_loss_figure():
     plt.tight_layout()
 
     out_paper = PAPER_FIG_DIR / "fig_loss_curve.png"
-    out_training = TRAINING_DIR / f"{model_name}_loss_curve.png"
 
     fig.savefig(out_paper, dpi=DPI_SAVE, bbox_inches="tight")
-    fig.savefig(out_training, dpi=DPI_SAVE, bbox_inches="tight")
     plt.close(fig)
 
     logger.info("Grafik Huber Loss berhasil disimpan: %s", out_paper)
