@@ -330,7 +330,7 @@ kartini-reactor-power-prediction-using-LSTM/
 │   ├── processed/                  # Data terproses dan scaler
 │   └── splits/                     # Matriks X_train, X_val, X_test, y_*
 ├── results/                        # Metrik, grafik (paper_figures/ = figur paper), log evaluasi
-├── scripts/                        # ETL, benchmark, dan generator figur
+├── scripts/                        # Script ETL data & benchmark latensi inferensi
 └── docs/                           # Dokumentasi teknis
 ```
 

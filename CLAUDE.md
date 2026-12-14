@@ -34,7 +34,7 @@ reaktor-kartini-lstm/
 ├── docs/               # Dokumentasi teknis
 ├── models/             # File model tersimpan (.keras / .pkl)
 ├── notebooks/          # Khusus Jupyter Notebook (.ipynb) eksplorasi
-├── scripts/            # Script bantu, diagnostik, ETL & visualisasi paper
+├── scripts/            # Script bantu ETL & benchmark latensi inferensi
 ├── src/                # Modul inti ML (preprocessing, model, train, evaluate, predict)
 │   ├── preprocessing.py
 │   ├── model.py

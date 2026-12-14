@@ -134,17 +134,10 @@ kartini-reactor-power-prediction-using-LSTM/
 │   ├── 01_explorasi_data.ipynb
 │   ├── 02_modeling_neutron.ipynb
 │   └── 03_baseline_models.ipynb
-├── scripts/                  # Script pendukung, diagnostik, ETL & visualisasi paper
+├── scripts/                  # Script pendukung ETL & benchmark latensi
 │   ├── benchmark_inference_latency.py
 │   ├── extract_rod_worth_csv.py
-│   ├── generate_closed_loop_figures.py
-│   ├── generate_maneuver_figures.py
-│   ├── generate_loss_figure.py
-│   ├── generate_paper_figures.py
-│   ├── generate_results_figures.py
-│   ├── generate_simulation_figure.py
-│   ├── merge_dataset.py
-│   └── test_error_compounding.py
+│   └── merge_dataset.py
 ├── results/                  # Metrik, training history, eda/, training/, paper_figures/ (figur untuk paper)
 ├── src/                      # Modul inti Machine Learning
 │   ├── preprocessing.py      # Pipeline data & feature engineering
