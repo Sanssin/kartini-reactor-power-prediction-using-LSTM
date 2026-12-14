@@ -13,10 +13,16 @@ Model LSTM Anda saat ini murni berbasis data (*Data-Driven*). AI hanya belajar d
 Pendekatan PINN menyatukan **Persamaan Kinetika Reaktor Titik (Point Kinetics Equations)** langsung ke dalam otak model saat masa pelatihan (*training*).
 
 Alih-alih hanya menghukum model jika tebakannya melenceng dari data asli (MSE Loss biasa), kita **menambah hukuman baru** jika tebakan model melanggar hukum fisika:
-$$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{data}} + \lambda \mathcal{L}_{\text{physics}}$$
+
+$$
+\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{data}} + \lambda \mathcal{L}_{\text{physics}}
+$$
 
 $\mathcal{L}_{\text{physics}}$ dihitung dengan memasukkan hasil prediksi daya model ($n(t)$) ke dalam turunan persamaan diferensial kinetika neutron:
-$$\frac{dn}{dt} = \frac{\rho(t) - \beta}{\Lambda} n(t) + \sum_{i=1}^{6} \lambda_i C_i(t)$$
+
+$$
+\frac{dn}{dt} = \frac{\rho(t) - \beta}{\Lambda} n(t) + \sum_{i=1}^{6} \lambda_i C_i(t)
+$$
 
 **Keunggulan Mutlak:**
 Model akan menjadi sangat tangguh saat dihadapkan pada skenario ekstrim (*Out-of-Distribution*) karena insting fisika mencegahnya membuat tebakan yang tidak masuk akal, bahkan jika data pelatihannya terbatas.

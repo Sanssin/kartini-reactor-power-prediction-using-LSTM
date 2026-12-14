@@ -74,22 +74,41 @@ Selain prediksi satu langkah ke depan (t+1), model mendukung **Autoregressive Mu
 Sebagai model berbasis fisika (*physics-informed proxy*), kalkulasi fitur dan target mematuhi rumusan matematis berikut:
 
 **1. Transformasi Batang Kendali (Rod Worth & Reactivity Proxy):**
-Posisi fisik batang kendali $h \in [0, 100]\%$ terlebih dahulu dikonversi menjadi nilai *integral rod worth* ternormalisasi menggunakan *Cubic Spline Interpolation* (`bc_type='clamped'`) dari tabel kalibrasi reaktor Kartini (`data/processed/latest_rod_worth.csv`):
-$$\rho_{\text{worth}}(h) = \frac{\text{Spline}(h)}{\max(\Sigma\rho)}$$
+Posisi fisik batang kendali $h \in [0, 100]$ (dalam %) terlebih dahulu dikonversi menjadi nilai *integral rod worth* ternormalisasi menggunakan *Cubic Spline Interpolation* (`bc_type='clamped'`) dari tabel kalibrasi reaktor Kartini (`data/processed/latest_rod_worth.csv`):
+
+$$
+\rho_{\text{worth}}(h) = \frac{\text{Spline}(h)}{\max(\Sigma\rho)}
+$$
+
 Selanjutnya, proksi reaktivitas efektif dihitung dari perubahan *rod worth* antar langkah dikalikan daya saat ini untuk merepresentasikan suku kopling *point kinetics*:
-$$\rho_{\text{eff}, t} = \Delta\rho_{\text{worth}, t} \times P_t$$
+
+$$
+\rho_{\text{eff}, t} = \Delta\rho_{\text{worth}, t} \times P_t
+$$
 
 **2. Prediksi Target Logaritmik (Stasioneritas Data):**
 Target yang dipelajari model bukan daya absolut, melainkan perubahan daya secara logaritmik agar distribusi lebih stabil:
-$$\Delta\log(P) = \log(1 + P_{t+1}) - \log(1 + P_t)$$
+
+$$
+\Delta\log(P) = \log(1 + P_{t+1}) - \log(1 + P_t)
+$$
 
 **3. Rekonstruksi Daya Absolut (Inferensi):**
 Saat prediksi aktual di Streamlit, perubahan logaritmik dibatasi (clamping) maksimal 15% per langkah, kemudian dikembalikan ke daya aktual (kW):
-$$P_{t+1} = \exp\Big(\log(1 + P_t) + \text{clip}\big(\Delta\log(P), -0.15, 0.15\big)\Big) - 1$$
+
+$$
+P_{t+1} = \exp\Big(\log(1 + P_t) + \text{clip}\big(\Delta\log(P), -0.15, 0.15\big)\Big) - 1
+$$
 
 **4. Huber Loss (Ketahanan Terhadap Outlier):**
-Loss function yang digunakan meminimalkan error kuadrat pada kondisi stabil, namun berubah menjadi *Mean Absolute Error* (linear) saat terjadi anomali ekstrem (transien mendadak), di mana $\delta=1.0$:
-$$ L_\delta(y, \hat{y}) = \begin{cases} \frac{1}{2}(y - \hat{y})^2 & \text{untuk } |y - \hat{y}| \le \delta \\ \delta |y - \hat{y}| - \frac{1}{2}\delta^2 & \text{untuk } |y - \hat{y}| > \delta \end{cases} $$
+Loss function yang digunakan meminimalkan error kuadrat pada kondisi stabil, namun berubah menjadi *Mean Absolute Error* (linear) saat terjadi anomali ekstrem (transien mendadak), di mana $\delta = 1.0$:
+
+$$
+L_\delta(y, \hat{y}) = \begin{cases}
+\frac{1}{2}(y - \hat{y})^2, & \text{untuk } |y - \hat{y}| \le \delta \\
+\delta |y - \hat{y}| - \frac{1}{2}\delta^2, & \text{untuk } |y - \hat{y}| > \delta
+\end{cases}
+$$
 
 ## Perbandingan Model Baseline
 

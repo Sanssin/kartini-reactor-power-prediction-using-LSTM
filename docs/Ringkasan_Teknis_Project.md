@@ -67,15 +67,24 @@ Model menerima **7 fitur input** per timestep (6 fitur + 1 power lag):
 
 #### Transformasi Reaktivitas (Cubic Spline Interpolation dari Data Kalibrasi Riil)
 Posisi fisik batang kendali (0-100%) ditransformasi menjadi proksi reaktivitas menggunakan metode **Cubic Spline Interpolation** (`scipy.interpolate.CubicSpline` dengan `bc_type='clamped'`) berdasarkan data kalibrasi aktual (*integral rod worth*) terbaru dari reaktor Kartini:
-$$\rho_{\text{proxy}} = \text{Spline}(\text{rod\_pct}) / \max(\rho_{\text{actual}})$$
+
+$$
+\rho_{\text{worth}}(h) = \frac{\text{Spline}(h)}{\max(\Sigma\rho)}
+$$
 
 Transformasi ini merepresentasikan sifat non-linier penyisipan reaktivitas dengan sempurna, sekaligus memastikan turunan pertamanya (diferensial *rod worth*, $d\rho/dh$) berbentuk mulus secara fisika dan nol pada batas maksimum/minimum pergerakan batang teras.
 
 #### Variabel Target
-$$\Delta\log(P) = \log(1 + P_{t+1}) - \log(1 + P_t)$$
+
+$$
+\Delta\log(P) = \log(1 + P_{t+1}) - \log(1 + P_t)
+$$
 
 Model memprediksi **perubahan logaritmik daya** (bukan daya absolut), lalu direkonstruksi kembali ke satuan kW. Untuk menghindari akumulasi drift berlebihan pada simulasi autoregresif, nilai prediksi dibatasi maksimal 15% per langkah (clamp log=0.15):
-$$P_{t+1} = \exp\Big(\log(1 + P_t) + \text{clip}\big(\Delta\log(P), -0.15, 0.15\big)\Big) - 1$$
+
+$$
+P_{t+1} = \exp\Big(\log(1 + P_t) + \text{clip}\big(\Delta\log(P), -0.15, 0.15\big)\Big) - 1
+$$
 
 ### 2.5. Pembagian Data (Data Splitting)
 
@@ -155,7 +164,14 @@ Input (90, 7) → LSTM(64, return_sequences=True)
 
 #### Formulasi Huber Loss
 Model dilatih menggunakan **Huber Loss** untuk memberikan ketahanan (*robustness*) terhadap lonjakan transien ekstrem yang tidak biasa:
-$$ L_\delta(y, \hat{y}) = \begin{cases} \frac{1}{2}(y - \hat{y})^2 & \text{untuk } |y - \hat{y}| \le \delta \\ \delta |y - \hat{y}| - \frac{1}{2}\delta^2 & \text{untuk } |y - \hat{y}| > \delta \end{cases} $$
+
+$$
+L_\delta(y, \hat{y}) = \begin{cases}
+\frac{1}{2}(y - \hat{y})^2, & \text{untuk } |y - \hat{y}| \le \delta \\
+\delta |y - \hat{y}| - \frac{1}{2}\delta^2, & \text{untuk } |y - \hat{y}| > \delta
+\end{cases}
+$$
+
 *(dengan $\delta = 1.0$)*
 
 ### 4.2. Callback Training
